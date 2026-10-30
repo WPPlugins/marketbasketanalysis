@@ -1,0 +1,36 @@
+{
+	"$schema": "https://schemas.wp.org/trunk/block.json",
+	"apiVersion": 3,
+	"name": "marketbasketanalysis/fbt",
+	"version": "0.1.0",
+	"title": "Frequently Bought Together",
+	"description": "Show profit-aware product recommendations powered by MarketBasketAnalysis.",
+	"category": "woocommerce",
+	"icon": "cart",
+	"keywords": ["recommendations", "frequently bought together", "fbt", "cross-sell", "mba"],
+	"textdomain": "marketbasketanalysis",
+	"attributes": {
+		"productId": {
+			"type": "number",
+			"default": 0
+		},
+		"limit": {
+			"type": "number",
+			"default": 3
+		},
+		"heading": {
+			"type": "string",
+			"default": "Frequently bought together"
+		}
+	},
+	"supports": {
+		"align": ["wide", "full"],
+		"html": false,
+		"reusable": true
+	},
+	"example": {
+		"attributes": {
+			"heading": "Frequently bought together"
+		}
+	}
+}

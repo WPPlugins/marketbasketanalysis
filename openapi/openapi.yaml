@@ -1,0 +1,258 @@
+openapi: 3.0.3
+info:
+  title: Market Basket Analysis for WooCommerce
+  version: 0.8.0
+  description: |
+    REST surface exposed by the Market Basket Analysis WordPress plugin
+    on a host WooCommerce store. All routes live under the WP REST
+    namespace `marketbasketanalysis/v1` (i.e. `/wp-json/marketbasketanalysis/v1/...`).
+
+    Authentication for agent endpoints (recommendations, substitutions)
+    is a Bearer token in the `Authorization` header, matched against
+    `wp_mbawoo_api_keys` by sha256 hash.
+
+    `healthz` requires a logged-in store administrator
+    (`manage_woocommerce`). `email/unsubscribe` authenticates with the
+    opaque token carried in the email link.
+  contact:
+    name: MarketBasketAnalysis
+    url: https://www.marketbasketanalysis.com
+  license:
+    name: GPL-2.0-or-later
+    url: https://www.gnu.org/licenses/gpl-2.0.html
+
+servers:
+  - url: https://{host}/wp-json/marketbasketanalysis/v1
+    description: Host WooCommerce store
+    variables:
+      host:
+        default: example.com
+        description: Storefront hostname
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      description: API key from wp-admin -> MBA -> API keys, format `mba_live_...`
+  schemas:
+    Recommendation:
+      type: object
+      properties:
+        productId:
+          type: integer
+        sku:
+          type: string
+        title:
+          type: string
+        vendor:
+          type: string
+          nullable: true
+        productType:
+          type: string
+        confidence:
+          type: number
+          format: float
+    Substitution:
+      type: object
+      properties:
+        productId:
+          type: integer
+        sku:
+          type: string
+        title:
+          type: string
+        vendor:
+          type: string
+          nullable: true
+        productType:
+          type: string
+        score:
+          type: number
+          format: float
+        reason:
+          type: string
+        signals:
+          type: object
+          properties:
+            contextOverlap:
+              type: number
+              format: float
+            coOccurrence:
+              type: number
+              format: float
+            sameProductType:
+              type: boolean
+            sameVendor:
+              type: boolean
+    HealthzResponse:
+      type: object
+      required: [status, plugin_version, db]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+        plugin_version:
+          type: string
+        db:
+          type: string
+          enum: [ok, error]
+    Error:
+      type: object
+      properties:
+        error:
+          type: string
+        message:
+          type: string
+
+paths:
+  /recommendations:
+    get:
+      summary: Top cross-sell recommendations for a product
+      description: |
+        Returns the top-k cross-sells for a given product_id, derived
+        from the latest "done" mining job. Sorted by confidence DESC,
+        lift DESC.
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: query
+          name: product_id
+          required: true
+          schema:
+            type: integer
+        - in: query
+          name: limit
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 6
+            default: 3
+      responses:
+        '200':
+          description: Recommendations list (possibly empty)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  recommendations:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Recommendation'
+        '401':
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /substitutions:
+    get:
+      summary: Top substitutes for a product
+      description: |
+        Returns the top-k substitutes for a given product. Useful for
+        autonomous-purchasing agents that need to swap a SKU without
+        escalating to a human shopper.
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: query
+          name: product_id
+          required: true
+          schema:
+            type: integer
+        - in: query
+          name: limit
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 6
+            default: 3
+      responses:
+        '200':
+          description: Substitutions list (possibly empty)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  substitutions:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Substitution'
+        '401':
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /healthz:
+    get:
+      summary: Health probe
+      description: |
+        Health snapshot for store administrators (requires a logged-in
+        user with `manage_woocommerce`, e.g. cookie auth plus the
+        `wp_rest` nonce, or an application password). Returns 200 in all
+        non-fatal cases, including when the database probe fails.
+      responses:
+        '200':
+          description: Health snapshot
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthzResponse'
+        '401':
+          description: Not logged in, or not a store administrator
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+
+  /email/unsubscribe:
+    get:
+      summary: One-click unsubscribe from the setup-tips emails
+      description: |
+        Authenticated by the token in the email link, compared to the
+        stored token via hash_equals (constant time) in the route's
+        permission check. On match: turns the setup-tips emails off,
+        clears the remaining scheduled steps, and returns a small HTML
+        confirmation page.
+      parameters:
+        - in: query
+          name: token
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: HTML confirmation page
+          content:
+            text/html:
+              schema:
+                type: string
+        '403':
+          description: Token missing or does not match
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /openapi.yaml:
+    get:
+      summary: OpenAPI 3.0 specification for this plugin's REST surface
+      description: |
+        Serves this YAML document as `text/yaml` so MCP clients,
+        agent runtimes, and API explorers can discover the route
+        shapes without scraping HTML docs.
+      responses:
+        '200':
+          description: This document
+          content:
+            text/yaml:
+              schema:
+                type: string

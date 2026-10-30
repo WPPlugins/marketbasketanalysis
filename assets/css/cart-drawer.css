@@ -1,0 +1,325 @@
+/**
+ * MBA slide-out cart drawer styles.
+ *
+ * Scoped under .mbawoo-cart-drawer to avoid leaking into the host theme.
+ * The drawer is position:fixed and rendered [hidden] until the JS
+ * opens it, so it never shifts the page layout and there is no flash of
+ * unstyled content before boot.
+ *
+ * Theme authors override by enqueueing styles after ours (higher
+ * specificity wins). Honors prefers-reduced-motion: the slide and fade
+ * transitions are removed for shoppers who request reduced motion.
+ */
+
+.mbawoo-cart-drawer {
+	position: fixed;
+	inset: 0;
+	z-index: 99999;
+}
+
+.mbawoo-cart-drawer[hidden] {
+	display: none;
+}
+
+.mbawoo-cart-drawer__overlay {
+	position: absolute;
+	inset: 0;
+	background: rgba(0, 0, 0, 0.45);
+	opacity: 0;
+	transition: opacity 0.25s ease;
+}
+
+.mbawoo-cart-drawer.is-open .mbawoo-cart-drawer__overlay {
+	opacity: 1;
+}
+
+.mbawoo-cart-drawer__panel {
+	position: absolute;
+	top: 0;
+	right: 0;
+	height: 100%;
+	width: 380px;
+	max-width: 90vw;
+	background: #fff;
+	box-shadow: -4px 0 24px rgba(0, 0, 0, 0.15);
+	display: flex;
+	flex-direction: column;
+	transform: translateX(100%);
+	transition: transform 0.25s ease;
+	overflow: hidden;
+}
+
+.mbawoo-cart-drawer.is-open .mbawoo-cart-drawer__panel {
+	transform: translateX(0);
+}
+
+.mbawoo-cart-drawer__header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	padding: 1rem 1.25rem;
+	border-bottom: 1px solid #e1e5e9;
+}
+
+.mbawoo-cart-drawer__title {
+	margin: 0;
+	font-size: 1.125rem;
+	font-weight: 600;
+	color: #1d2327;
+}
+
+.mbawoo-cart-drawer__close {
+	appearance: none;
+	border: 0;
+	background: transparent;
+	font-size: 1.75rem;
+	line-height: 1;
+	cursor: pointer;
+	color: #50575e;
+	padding: 0 0.25rem;
+}
+
+.mbawoo-cart-drawer__close:hover,
+.mbawoo-cart-drawer__close:focus-visible {
+	color: #1d2327;
+}
+
+/* Free-shipping / AOV progress bar. */
+.mbawoo-cart-drawer__progress {
+	padding: 0.875rem 1.25rem;
+	border-bottom: 1px solid #f0f0f1;
+	background: #fafbfc;
+}
+
+.mbawoo-cart-drawer__progress-copy {
+	margin: 0 0 0.5rem 0;
+	font-size: 0.8125rem;
+	color: #1d2327;
+}
+
+.mbawoo-cart-drawer__progress-track {
+	height: 6px;
+	border-radius: 3px;
+	background: #e1e5e9;
+	overflow: hidden;
+}
+
+.mbawoo-cart-drawer__progress-fill {
+	display: block;
+	height: 100%;
+	width: 0;
+	border-radius: 3px;
+	background: #2271b1;
+	transition: width 0.3s ease;
+}
+
+.mbawoo-cart-drawer__body {
+	flex: 1;
+	overflow-y: auto;
+	padding: 0.5rem 1.25rem;
+}
+
+.mbawoo-cart-drawer__items {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+}
+
+.mbawoo-cart-drawer__item {
+	display: flex;
+	gap: 0.75rem;
+	padding: 0.875rem 0;
+	border-bottom: 1px solid #f0f0f1;
+}
+
+.mbawoo-cart-drawer__item-image {
+	width: 56px;
+	height: 56px;
+	object-fit: cover;
+	border-radius: 4px;
+	flex-shrink: 0;
+}
+
+.mbawoo-cart-drawer__item-body {
+	display: flex;
+	flex-direction: column;
+	gap: 0.25rem;
+	flex: 1;
+	min-width: 0;
+}
+
+.mbawoo-cart-drawer__item-name {
+	font-size: 0.875rem;
+	font-weight: 500;
+	color: #1d2327;
+}
+
+.mbawoo-cart-drawer__item-price {
+	font-size: 0.8125rem;
+	color: #50575e;
+}
+
+.mbawoo-cart-drawer__item-controls {
+	display: flex;
+	align-items: center;
+	gap: 0.5rem;
+	margin-top: 0.25rem;
+}
+
+.mbawoo-cart-drawer__item-qty-btn {
+	appearance: none;
+	border: 1px solid #c3c4c7;
+	background: #fff;
+	width: 26px;
+	height: 26px;
+	border-radius: 4px;
+	cursor: pointer;
+	font-size: 1rem;
+	line-height: 1;
+	color: #1d2327;
+}
+
+.mbawoo-cart-drawer__item-qty {
+	min-width: 1.5rem;
+	text-align: center;
+	font-size: 0.875rem;
+}
+
+.mbawoo-cart-drawer__item-remove {
+	appearance: none;
+	border: 0;
+	background: transparent;
+	color: #b32d2e;
+	font-size: 0.75rem;
+	cursor: pointer;
+	margin-left: auto;
+	padding: 0;
+	text-decoration: underline;
+}
+
+.mbawoo-cart-drawer__empty {
+	padding: 2rem 0;
+	text-align: center;
+	color: #50575e;
+	font-size: 0.9375rem;
+}
+
+/* In-cart recommendation upsells. */
+.mbawoo-cart-drawer__recs {
+	padding: 0.875rem 1.25rem;
+	border-top: 1px solid #e1e5e9;
+	background: #fafbfc;
+}
+
+.mbawoo-cart-drawer__recs-heading {
+	margin: 0 0 0.625rem 0;
+	font-size: 0.875rem;
+	font-weight: 600;
+	color: #1d2327;
+}
+
+.mbawoo-cart-drawer__recs-items {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 0.625rem;
+}
+
+.mbawoo-cart-drawer__rec {
+	display: flex;
+	gap: 0.625rem;
+	align-items: center;
+}
+
+.mbawoo-cart-drawer__rec-media {
+	display: block;
+	width: 44px;
+	height: 44px;
+	flex-shrink: 0;
+	border-radius: 4px;
+	overflow: hidden;
+	background: #f6f7f7;
+}
+
+.mbawoo-cart-drawer__rec-media img {
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+	display: block;
+}
+
+.mbawoo-cart-drawer__rec-body {
+	display: flex;
+	flex-direction: column;
+	gap: 0.125rem;
+	flex: 1;
+	min-width: 0;
+}
+
+.mbawoo-cart-drawer__rec-title {
+	font-size: 0.8125rem;
+	font-weight: 500;
+	color: #1d2327;
+	text-decoration: none;
+	line-height: 1.3;
+}
+
+.mbawoo-cart-drawer__rec-title:hover {
+	text-decoration: underline;
+}
+
+.mbawoo-cart-drawer__rec-price {
+	font-size: 0.75rem;
+	color: #50575e;
+}
+
+.mbawoo-cart-drawer__rec-price ins {
+	text-decoration: none;
+	font-weight: 600;
+}
+
+.mbawoo-cart-drawer__rec-add {
+	margin-left: auto;
+	flex-shrink: 0;
+}
+
+.mbawoo-cart-drawer__footer {
+	padding: 1rem 1.25rem;
+	border-top: 1px solid #e1e5e9;
+	display: flex;
+	flex-direction: column;
+	gap: 0.625rem;
+}
+
+.mbawoo-cart-drawer__subtotal {
+	display: flex;
+	justify-content: space-between;
+	font-weight: 600;
+	color: #1d2327;
+	font-size: 0.9375rem;
+}
+
+.mbawoo-cart-drawer__checkout {
+	text-align: center;
+}
+
+.mbawoo-cart-drawer__view-cart {
+	text-align: center;
+	font-size: 0.8125rem;
+	color: #2271b1;
+}
+
+/* Lock the body scroll while the drawer is open. */
+html.mbawoo-cart-drawer-open {
+	overflow: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.mbawoo-cart-drawer__overlay,
+	.mbawoo-cart-drawer__panel,
+	.mbawoo-cart-drawer__progress-fill {
+		transition: none;
+	}
+}

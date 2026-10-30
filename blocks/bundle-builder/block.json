@@ -1,0 +1,49 @@
+{
+	"$schema": "https://schemas.wp.org/trunk/block.json",
+	"apiVersion": 3,
+	"name": "marketbasketanalysis/bundle-builder",
+	"version": "0.7.0",
+	"title": "MBA Bundle Builder",
+	"description": "Let shoppers compose a custom bundle from mined recommendations, or run a mix-and-match box, volume breaks, BOGO, or virtual bundle. Running subtotal, discount preview, single Add to Cart.",
+	"category": "woocommerce",
+	"icon": "screenoptions",
+	"keywords": ["bundle", "bundle builder", "recommendations", "cross-sell", "mix and match", "bogo", "volume breaks", "mba"],
+	"textdomain": "marketbasketanalysis",
+	"attributes": {
+		"productId": {
+			"type": "number",
+			"default": 0
+		},
+		"maxItems": {
+			"type": "number",
+			"default": 4
+		},
+		"type": {
+			"type": "string",
+			"default": ""
+		},
+		"heading": {
+			"type": "string",
+			"default": "Build your bundle"
+		},
+		"ctaLabel": {
+			"type": "string",
+			"default": "Add bundle to cart"
+		},
+		"sourceLabel": {
+			"type": "string",
+			"default": "This item"
+		}
+	},
+	"supports": {
+		"align": ["wide", "full"],
+		"html": false,
+		"reusable": true
+	},
+	"example": {
+		"attributes": {
+			"heading": "Build your bundle",
+			"ctaLabel": "Add bundle to cart"
+		}
+	}
+}

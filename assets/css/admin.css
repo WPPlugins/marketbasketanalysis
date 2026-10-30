@@ -1,0 +1,36 @@
+/* MarketBasketAnalysis admin styles. Loaded only on the plugin's own admin screens. */
+
+/* Section jump nav (SectionNav). */
+.mbawoo-section-nav{display:flex;align-items:center;margin:12px 0 4px;padding:10px 14px;background:#fff;border:1px solid #c3c4c7;border-radius:4px;}
+.mbawoo-section-nav__label{flex:none;font-weight:600;color:#1d2327;margin-right:8px;}
+/* Single-row chip rail: the chips never wrap to a second line. When there are
+   too many to fit (even after shortening labels) the rail scrolls horizontally
+   as a graceful fallback, with a thin, unobtrusive scrollbar. */
+.mbawoo-section-nav__list{display:flex;flex-wrap:nowrap;gap:8px 10px;margin:0;padding:0 0 2px;list-style:none;min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;-webkit-overflow-scrolling:touch;}
+.mbawoo-section-nav__list::-webkit-scrollbar{height:6px;}
+.mbawoo-section-nav__list::-webkit-scrollbar-thumb{background:#c3c4c7;border-radius:3px;}
+.mbawoo-section-nav__list::-webkit-scrollbar-track{background:transparent;}
+.mbawoo-section-nav__item{flex:none;margin:0;}
+.mbawoo-section-nav__link{display:inline-block;white-space:nowrap;padding:5px 12px;border:1px solid #c3c4c7;border-radius:6px;text-decoration:none;font-size:12px;line-height:1.5;font-weight:500;background:#f6f7f7;color:#1d2327;transition:background-color .12s ease,border-color .12s ease,color .12s ease;}
+.mbawoo-section-nav__link:hover{background:#f0f6fc;border-color:#2271b1;color:#0a4b78;}
+.mbawoo-section-nav__link:focus-visible{outline:2px solid #2271b1;outline-offset:1px;background:#f0f6fc;border-color:#2271b1;color:#0a4b78;}
+.mbawoo-section-nav__link:focus{background:#f0f6fc;border-color:#2271b1;color:#0a4b78;}
+.mbawoo-section-nav__link[aria-current]:not([aria-current="false"]),.mbawoo-section-nav__link.is-active{background:#2271b1;border-color:#2271b1;color:#fff;}
+.mbawoo-section-nav__link[aria-current]:not([aria-current="false"]):hover,.mbawoo-section-nav__link.is-active:hover{background:#135e96;border-color:#135e96;color:#fff;}
+@media (prefers-reduced-motion:reduce){.mbawoo-section-nav__link{transition:none;}}
+.mbawoo-section-target,[id^="mbawoo-section-"]{scroll-margin-top:48px;}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto;}}
+
+/* Settings section headings: title plus a right-aligned help link. */
+.mbawoo-settings-section-heading{display:flex;align-items:baseline;justify-content:space-between;gap:1em;}
+.mbawoo-settings-section-help{font-size:13px;font-weight:400;white-space:nowrap;}
+
+/* Field info tooltip glyph on the settings screen. */
+.mbawoo-field-tip{display:inline-flex;align-items:center;justify-content:center;vertical-align:middle;margin:0 0 0 4px;padding:0;width:20px;height:20px;border:0;background:transparent;cursor:help;color:#646970;}
+.mbawoo-field-tip:hover,.mbawoo-field-tip:focus{color:#2271b1;}
+.mbawoo-field-tip:focus{outline:1px solid #2271b1;outline-offset:1px;border-radius:50%;}
+.mbawoo-field-tip .dashicons{font-size:18px;width:18px;height:18px;line-height:1;}
+
+/* Plus tier badge (full build only; unused in the WordPress.org build). */
+.mbawoo-pro-badge{display:inline-block;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:600;line-height:1.6;color:#3858e9;background:#e8ecfb;}
+.mbawoo-pro-badge--inline{margin-right:.4em;padding:1px 6px;vertical-align:middle;}
