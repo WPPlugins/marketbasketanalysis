@@ -92,7 +92,7 @@ final class SetupTipsOptIn {
 				)
 			);
 		} else {
-			echo esc_html__( 'Four short emails to your address: one now, then after 1, 3, and 7 days. Off unless you check the box.', 'marketbasketanalysis' );
+			echo esc_html( PostInstallSequence::schedule_description() . ' ' . __( 'Off unless you check the box.', 'marketbasketanalysis' ) );
 		}
 		echo '</span>';
 		echo '</form>';

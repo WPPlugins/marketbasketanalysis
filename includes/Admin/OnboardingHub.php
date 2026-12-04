@@ -108,6 +108,14 @@ final class OnboardingHub {
 	public const ACTION_COMPLETE = 'mbawoo_onboarding_complete';
 	public const ACTION_RESTART  = 'mbawoo_onboarding_restart';
 
+	/** Home's "Run your first analysis": start a run, then open the progress screen. */
+	public const ACTION_RUN_FIRST = 'mbawoo_onboarding_run_first';
+	public const NONCE_RUN_FIRST  = 'mbawoo_onboarding_run_first_nonce';
+
+	/** One click: show Frequently bought together on every product page. */
+	public const ACTION_PLACE_WIDGET = 'mbawoo_onboarding_place_widget';
+	public const NONCE_PLACE_WIDGET  = 'mbawoo_onboarding_place_widget_nonce';
+
 	/**
 	 * admin-ajax actions backing the in-hub mining run, so the merchant runs
 	 * the job and watches a live progress bar WITHOUT leaving the hub,
@@ -174,6 +182,8 @@ final class OnboardingHub {
 		add_action( 'admin_post_' . self::ACTION_DISMISS, array( $this, 'handle_dismiss' ) );
 		add_action( 'admin_post_' . self::ACTION_COMPLETE, array( $this, 'handle_complete' ) );
 		add_action( 'admin_post_' . self::ACTION_RESTART, array( $this, 'handle_restart' ) );
+		add_action( 'admin_post_' . self::ACTION_RUN_FIRST, array( $this, 'handle_run_first' ) );
+		add_action( 'admin_post_' . self::ACTION_PLACE_WIDGET, array( $this, 'handle_place_widget' ) );
 
 		// In-hub mining run: a logged-in admin starts the job and polls its
 		// status, both over admin-ajax. No nopriv handlers (admins only).
@@ -256,17 +266,6 @@ final class OnboardingHub {
 	}
 
 	/**
-	 * True only for a brand-new install: completed, dismissed, and the resume
-	 * cursor are all empty. The Overview uses this to fire the one-time
-	 * first-visit redirect to the hub.
-	 */
-	public static function is_first_visit(): bool {
-		return '' === (string) get_option( self::OPT_COMPLETED_AT, '' )
-			&& '' === (string) get_option( self::OPT_DISMISSED_AT, '' )
-			&& '' === (string) get_option( self::OPT_STEP, '' );
-	}
-
-	/**
 	 * The merchant engaged with onboarding (dismissed it OR advanced a step)
 	 * but has not finished. Drives the resumable "Finish setup" banner on the
 	 * Overview.
@@ -310,7 +309,8 @@ final class OnboardingHub {
 
 		$active_opps        = ( new OpportunityRepository( $this->wpdb ) )->count_active();
 		$bundle_count       = $this->live_bundle_count();
-		$llm_key_configured = ( new AiClientFactory() )->is_configured();
+		// Any usable AI: the merchant's own key, or MBA's managed AI.
+		$llm_key_configured = ( new AiClientFactory() )->ai_available();
 		$order_count        = $this->completed_order_count( is_array( $last_job ) ? $last_job : null );
 
 		// The EFFECTIVE threshold: default 30, tunable per site via the
@@ -380,16 +380,30 @@ final class OnboardingHub {
 	}
 
 	/**
-	 * Is the storefront FBT block / widget live? In WooCommerce there is NO
-	 * authoritative flag for this: the Frequently Bought Together block is wired
-	 * into the theme template (or the shortcode is dropped) out of band, so the
-	 * plugin cannot observe it. This therefore always returns false, and the
-	 * widget step graduates only on an explicit "done" mark, matching the step
-	 * model's widget rule. (The BigCommerce build CAN read this, since it
-	 * injects the widget via the Scripts API and owns the flag.)
+	 * Is the storefront widget live? True when the merchant switched on the
+	 * one-click product-page placement (Frontend\FbtAutoPlacement), which the
+	 * plugin can read. A block or shortcode the merchant placed by hand in
+	 * the theme cannot be observed, so that path graduates the widget step
+	 * only on its explicit "done" mark.
 	 */
 	private function fbt_widget_enabled(): bool {
-		return false;
+		return \MarketBasketAnalysis\WooCommerce\Frontend\FbtAutoPlacement::is_enabled();
+	}
+
+	/**
+	 * The first setup step that is not done yet ('run', 'review' or
+	 * 'widget'), or '' when every step is done. Home names this step in its
+	 * "Get started" strip.
+	 */
+	public function next_incomplete_step(): string {
+		$signals = $this->signals();
+		$keys    = OnboardingStepModel::build_step_keys( $signals->has_enough_orders, $signals->llm_key_configured );
+		foreach ( OnboardingStepModel::resolve_statuses( $keys, $signals ) as $key => $status ) {
+			if ( 'done' !== $status ) {
+				return (string) $key;
+			}
+		}
+		return '';
 	}
 
 	/**
@@ -550,6 +564,52 @@ final class OnboardingHub {
 	}
 
 	/**
+	 * Home's "Run your first analysis". Starts a run with the store's
+	 * configured defaults, unless one is already queued or running, and
+	 * opens the setup screen, which shows its progress. One click from Home
+	 * to a running analysis; the merchant never has to find the Jobs page.
+	 */
+	public function handle_run_first(): void {
+		$this->guard( self::NONCE_RUN_FIRST );
+
+		$last   = $this->latest_job_row();
+		$status = is_array( $last ) ? (string) ( $last['status'] ?? '' ) : '';
+		if ( ! in_array( $status, array( JobRepository::STATUS_QUEUED, JobRepository::STATUS_RUNNING ), true ) ) {
+			$job_id = ( new JobRepository( $this->wpdb ) )->create(
+				array(
+					'engine'           => $this->resolve_run_engine(),
+					'window_days'      => max( 1, min( 730, (int) get_option( 'mbawoo_default_window_days', 90 ) ) ),
+					'min_support'      => (float) get_option( 'mbawoo_min_support', '0.01' ),
+					'min_confidence'   => (float) get_option( 'mbawoo_min_confidence', '0.30' ),
+					'min_lift'         => (float) get_option( 'mbawoo_min_lift', '1.5' ),
+					'max_itemset_size' => (int) get_option( 'mbawoo_max_itemset_size', 3 ),
+					'max_rules'        => (int) get_option( 'mbawoo_max_rules', 5000 ),
+				)
+			);
+			if ( $job_id > 0 ) {
+				$this->dispatch_async( $job_id );
+			}
+		}
+		// The merchant has engaged with setup: park the cursor on the run
+		// step so the screen opens on the progress view.
+		update_option( self::OPT_STEP, 'run' );
+		$this->redirect_to_hub( 'run' );
+	}
+
+	/**
+	 * One click from the setup screen: print Frequently bought together on
+	 * every product page (Frontend\FbtAutoPlacement), and mark the widget
+	 * step done. The merchant switches it off again in Settings.
+	 */
+	public function handle_place_widget(): void {
+		$this->guard( self::NONCE_PLACE_WIDGET );
+
+		update_option( \MarketBasketAnalysis\WooCommerce\Frontend\FbtAutoPlacement::OPT_ENABLED, 'yes' );
+		update_option( self::OPT_STEP, 'widget' );
+		$this->redirect_to_hub( 'widget' );
+	}
+
+	/**
 	 * Re-run setup: a blank-slate start, confirmed client-side before it fires.
 	 * Beyond clearing the onboarding timestamps + status map, it deletes the
 	 * LOCAL signals that drive step completion so the wizard reopens as a
@@ -659,22 +719,84 @@ final class OnboardingHub {
 	// ------------------------------------------------------------------
 
 	/**
-	 * Phase label for a job status, mirroring the BigCommerce PHASE_LABEL map.
+	 * A job status in plain words, for the one status line on Home.
 	 * Present tense, no em-dashes.
 	 */
-	private static function phase_label( string $status ): string {
+	public static function status_label( string $status ): string {
 		switch ( $status ) {
 			case JobRepository::STATUS_QUEUED:
-				return __( 'Queued', 'marketbasketanalysis' );
+				return __( 'waiting to start', 'marketbasketanalysis' );
 			case JobRepository::STATUS_RUNNING:
-				return __( 'Mining your data', 'marketbasketanalysis' );
+				return __( 'running', 'marketbasketanalysis' );
 			case JobRepository::STATUS_DONE:
-				return __( 'Done', 'marketbasketanalysis' );
+				return __( 'done', 'marketbasketanalysis' );
 			case JobRepository::STATUS_FAILED:
-				return __( 'Failed', 'marketbasketanalysis' );
+				return __( 'failed', 'marketbasketanalysis' );
 			default:
 				return $status;
 		}
+	}
+
+	/** The four things a merchant is told an analysis does, in order. */
+	public const STEP_READING = 0;
+	public const STEP_FINDING = 1;
+	public const STEP_RANKING = 2;
+	public const STEP_DONE    = 3;
+
+	/**
+	 * Which of the four plain steps a run is on, from its status and the
+	 * codes of the events it has recorded so far. Pure.
+	 *
+	 *   reading orders    queued, or running with nothing extracted yet
+	 *   finding pairs     the orders are read (`extracted`, `engine_selected`)
+	 *   ranking by profit the pairs are found (`mined`, `scored`, `persisted`)
+	 *   done              the run finished
+	 *
+	 * @param string   $status Job status.
+	 * @param string[] $codes  Codes of the run's diagnostic events, any order.
+	 */
+	public static function plain_step( string $status, array $codes ): int {
+		if ( JobRepository::STATUS_DONE === $status ) {
+			return self::STEP_DONE;
+		}
+		if ( array_intersect( array( 'mined', 'scored', 'persisted', 'ai_pairs_added', 'ai_sense_check' ), $codes ) !== array() ) {
+			return self::STEP_RANKING;
+		}
+		if ( array_intersect( array( 'extracted', 'engine_selected' ), $codes ) !== array() ) {
+			return self::STEP_FINDING;
+		}
+		return self::STEP_READING;
+	}
+
+	/**
+	 * The plain-language line for a step. This is all the progress panel
+	 * says; engine names, thresholds and event codes sit behind "Show
+	 * technical details".
+	 */
+	public static function plain_step_label( int $step ): string {
+		switch ( $step ) {
+			case self::STEP_FINDING:
+				return __( 'Finding pairs', 'marketbasketanalysis' );
+			case self::STEP_RANKING:
+				return __( 'Ranking by profit', 'marketbasketanalysis' );
+			case self::STEP_DONE:
+				return __( 'Done', 'marketbasketanalysis' );
+			default:
+				return __( 'Reading your orders', 'marketbasketanalysis' );
+		}
+	}
+
+	/**
+	 * Phase label for a job status and the events recorded so far: one of
+	 * the four plain steps, or "Failed".
+	 *
+	 * @param string[] $codes Codes of the run's diagnostic events.
+	 */
+	private static function phase_label( string $status, array $codes = array() ): string {
+		if ( JobRepository::STATUS_FAILED === $status ) {
+			return __( 'The analysis did not finish', 'marketbasketanalysis' );
+		}
+		return self::plain_step_label( self::plain_step( $status, $codes ) );
 	}
 
 	/**
@@ -783,6 +905,16 @@ final class OnboardingHub {
 		// card. Bounded read each tick so the scrolling card fills in as the
 		// run reports; [] when the run recorded nothing yet.
 		$activity = $this->activity_events_payload( $job_id, 30 );
+		$codes    = array_map( static fn ( array $event ): string => (string) $event['code'], $activity );
+		$step     = self::plain_step( (string) $status, $codes );
+
+		// When the run is done and no product in the results has a cost,
+		// the panel says so once, with a link to where costs are entered.
+		$no_cost = false;
+		if ( ! $running && JobRepository::STATUS_DONE === $status ) {
+			$summary = ( new OpportunityRepository( $this->wpdb ) )->summary();
+			$no_cost = OpportunityNotice::NO_COST === OpportunityNotice::pick( false, $summary, false );
+		}
 
 		// Terminal failure kind: a spent provider rate-limit budget gets a
 		// distinct, non-alarming message in the run panel instead of the
@@ -800,7 +932,9 @@ final class OnboardingHub {
 			array(
 				'jobId'        => $job_id,
 				'status'       => $status,
-				'phase'        => self::phase_label( $status ),
+				'phase'        => self::phase_label( (string) $status, $codes ),
+				'step'         => $step,
+				'noCost'       => $no_cost,
 				'running'      => $running,
 				'processed'    => $processed,
 				'total'        => $total,
@@ -822,7 +956,7 @@ final class OnboardingHub {
 	 * recorded nothing. No detail JSON is forwarded, so nothing sensitive leaks
 	 * into the feed.
 	 *
-	 * @return array<int, array{ts:string, phase:string, message:string}>
+	 * @return array<int, array{ts:string, phase:string, code:string, message:string}>
 	 */
 	private function activity_events_payload( int $job_id, int $limit ): array {
 		if ( $job_id <= 0 ) {
@@ -839,6 +973,7 @@ final class OnboardingHub {
 			$out[] = array(
 				'ts'      => (string) ( $event['ts'] ?? '' ),
 				'phase'   => (string) ( $event['phase'] ?? '' ),
+				'code'    => (string) ( $event['code'] ?? '' ),
 				'message' => (string) ( $event['message'] ?? '' ),
 			);
 		}
@@ -949,15 +1084,15 @@ final class OnboardingHub {
 				'interval'     => 2000,
 				'i18n'         => array(
 					/* translators: 1: processed count, 2: total count, 3: percentage (0-100) */
-					'progress'      => __( '%1$s / %2$s transactions (%3$s percent)', 'marketbasketanalysis' ),
+					'progress'      => __( '%1$s of %2$s orders read (%3$s percent)', 'marketbasketanalysis' ),
 					/* translators: %s: processed count */
-					'processed'     => __( '%s transactions processed', 'marketbasketanalysis' ),
-					'starting'      => __( 'Starting your analysis', 'marketbasketanalysis' ),
-					'running'       => __( 'Mining in progress', 'marketbasketanalysis' ),
-					'complete'      => __( 'Analysis complete', 'marketbasketanalysis' ),
-					'completeSub'   => __( 'Your analysis is done. Your results are ready in the next step.', 'marketbasketanalysis' ),
+					'processed'     => __( '%s orders read', 'marketbasketanalysis' ),
+					'starting'      => __( 'Reading your orders', 'marketbasketanalysis' ),
+					'running'       => __( 'Finding pairs', 'marketbasketanalysis' ),
+					'complete'      => __( 'Done', 'marketbasketanalysis' ),
+					'completeSub'   => __( 'Your analysis is done. Your opportunities are ready.', 'marketbasketanalysis' ),
 					'activityEmpty' => __( 'Waiting for the first activity from your run.', 'marketbasketanalysis' ),
-					'failed'        => __( 'The run failed. Open the Jobs page for details.', 'marketbasketanalysis' ),
+					'failed'        => __( 'The analysis did not finish. Run it again; the technical details say what went wrong.', 'marketbasketanalysis' ),
 					'rateLimited'   => __( 'The run paused for the AI provider rate limit and it did not clear in time. This is expected under heavy load. Wait a few minutes, then run the analysis again.', 'marketbasketanalysis' ),
 					/* translators: %s: confidence percentage (0-100) */
 					'pairConf'      => __( '%s percent of buyers add it', 'marketbasketanalysis' ),
@@ -1114,17 +1249,16 @@ final class OnboardingHub {
 
 	/**
 	 * Resolve the review step's results-metrics block: the product pairings the
-	 * analysis surfaced (mined rules), the count of active bundle opportunities,
-	 * and the TOTAL estimated monthly profit lift across ALL active
-	 * opportunities (not just the top picks shown below). Each read is bounded +
-	 * degrades to 0. WooCommerce analog of the BigCommerce ResultsMetricsBlock
-	 * loader reads (rulesGenerated + opportunityCount + totalMonthlyLiftUsd).
+	 * analysis surfaced (mined rules) and the count of active bundle
+	 * opportunities. Each read is bounded + degrades to 0. There is no summed
+	 * profit tile: adding up every opportunity counts a pair once per
+	 * direction and again for each overlapping rule, so the per-row figures
+	 * below are the only profit numbers shown.
 	 */
 	private function resolve_results_metrics( OnboardingSignals $signals ): ResultsMetrics {
 		return new ResultsMetrics(
 			$this->rules_count(),
-			$signals->active_opps,
-			$this->total_active_monthly_lift()
+			$signals->active_opps
 		);
 	}
 
@@ -1139,26 +1273,11 @@ final class OnboardingHub {
 	}
 
 	/**
-	 * Total estimated monthly profit lift across ALL active (non-dismissed)
-	 * opportunities, the review headline figure. Sums the same estimated_profit
-	 * column the per-pick rows label as profit, so the headline and the rows
-	 * agree. 0 when the opportunities table is absent or empty.
-	 */
-	private function total_active_monthly_lift(): float {
-		$table = $this->wpdb->prefix . 'mbawoo_opportunities';
-		if ( ! $this->table_exists( $table ) ) {
-			return 0.0;
-		}
-		$sum = $this->wpdb->get_var( "SELECT SUM( estimated_profit ) FROM {$table} WHERE override_dismissed = 0" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- table name from trusted prefix; no user input; single onboarding read.
-		return null === $sum ? 0.0 : max( 0.0, (float) $sum );
-	}
-
-	/**
 	 * Resolve + attach the run-step reads: the latest job's id / in-flight
 	 * status, whether the zero-decision auto-run enqueued it (the BC
 	 * triggerSource === "install" stand-in, matched via the recorded
 	 * auto-run job id since mbawoo_jobs has no trigger_source column), and the
-	 * job's diagnostic events for the "View analysis log" disclosure. Each
+	 * job's diagnostic events for the "Show technical details" disclosure. Each
 	 * read degrades to its empty default so the opener never blocks on them.
 	 */
 	private function enrich_run_context( StepRenderContext $context ): StepRenderContext {
@@ -1189,7 +1308,18 @@ final class OnboardingHub {
 
 		$store_metrics = $this->resolve_store_metrics( $context->signals );
 
-		return $context->with_run_state( $latest_job_id, $run_in_flight, $auto_started, $analysis_log, $store_metrics );
+		// A finished run whose pairs have no cost at all: the panel says so
+		// once, with a link to where Cost of Goods Sold is entered.
+		$no_cost = false;
+		if ( JobRepository::STATUS_DONE === $status ) {
+			$no_cost = OpportunityNotice::NO_COST === OpportunityNotice::pick(
+				false,
+				( new OpportunityRepository( $this->wpdb ) )->summary(),
+				false
+			);
+		}
+
+		return $context->with_run_state( $latest_job_id, $run_in_flight, $auto_started, $analysis_log, $store_metrics, $no_cost );
 	}
 
 	/**
@@ -1303,7 +1433,7 @@ final class OnboardingHub {
 			self::NONCE_RESTART,
 			esc_html__( 'Re-run setup', 'marketbasketanalysis' ),
 			'link',
-			__( 'Start over? This permanently deletes this store\'s mining jobs, opportunities, substitutions, rules, and bundle proposals, and restarts setup from the beginning. Your AI key stays connected. This cannot be undone.', 'marketbasketanalysis' )
+			__( 'Start over? This permanently deletes this store\'s mining jobs, opportunities, rules, and bundles, and restarts setup from the beginning. Your AI key stays connected. This cannot be undone.', 'marketbasketanalysis' )
 		);
 		if ( ! self::is_completed() ) {
 			$helpers->button_form(
@@ -1365,23 +1495,42 @@ final class OnboardingHub {
 				esc_html__( 'Finish setup', 'marketbasketanalysis' ),
 				'primary'
 			);
-		} elseif ( '' !== $next_key ) {
-			// The forward form carries the reveal hooks: the run JS un-hides
-			// .mbawoo-onboarding-forward (and the footer) when the opener's run
-			// completes. On the opener the label reads "Show product bundles".
-			$label = $is_run
-				? esc_html__( 'Show product bundles &rarr;', 'marketbasketanalysis' )
-				: esc_html__( 'Next &rarr;', 'marketbasketanalysis' );
+		} elseif ( $is_run ) {
+			// The opener, once the analysis is done: the PRIMARY button goes
+			// to Opportunities. Beside it, the one-click product-page
+			// placement (until it is on) and a quiet link to the rest of
+			// setup. The run JS un-hides this group (and the footer) when
+			// the run completes.
 			printf(
-				'<form method="post" action="%s" class="mbawoo-onboarding-forward"%s style="margin:0;display:inline;">',
-				esc_url( admin_url( 'admin-post.php' ) ),
+				'<span class="mbawoo-onboarding-forward"%s style="display:inline-flex;gap:0.75em;align-items:center;flex-wrap:wrap;">',
 				esc_attr( $forward_hidden ? ' hidden' : '' )
+			);
+			if ( '' !== $next_key ) {
+				$helpers->step_button( self::ACTION_SET_STEP, self::NONCE_SET_STEP, $next_key, esc_html__( 'Continue setup', 'marketbasketanalysis' ), 'link' );
+			}
+			if ( ! \MarketBasketAnalysis\WooCommerce\Frontend\FbtAutoPlacement::is_enabled() ) {
+				$helpers->button_form(
+					self::ACTION_PLACE_WIDGET,
+					self::NONCE_PLACE_WIDGET,
+					esc_html__( 'Show recommendations on product pages', 'marketbasketanalysis' ),
+					'secondary'
+				);
+			}
+			printf(
+				'<a class="button button-primary" href="%s">%s</a>',
+				esc_url( admin_url( 'admin.php?page=' . OpportunitiesPage::SLUG ) ),
+				esc_html__( 'See your opportunities', 'marketbasketanalysis' )
+			);
+			echo '</span>';
+		} elseif ( '' !== $next_key ) {
+			printf(
+				'<form method="post" action="%s" class="mbawoo-onboarding-forward" style="margin:0;display:inline;">',
+				esc_url( admin_url( 'admin-post.php' ) )
 			);
 			wp_nonce_field( self::NONCE_SET_STEP );
 			printf( '<input type="hidden" name="action" value="%s" />', esc_attr( self::ACTION_SET_STEP ) );
 			printf( '<input type="hidden" name="step" value="%s" />', esc_attr( $next_key ) );
-			// $label is a pre-escaped translation (contains an intentional &rarr;).
-			printf( '<button type="submit" class="button button-primary">%s</button>', wp_kses( $label, Kses::allowed() ) );
+			printf( '<button type="submit" class="button button-primary">%s</button>', wp_kses( esc_html__( 'Next &rarr;', 'marketbasketanalysis' ), Kses::allowed() ) );
 			echo '</form>';
 		}
 
@@ -1435,13 +1584,13 @@ final class OnboardingHub {
 			$confidence = isset( $row['confidence'] ) ? (float) $row['confidence'] : null;
 			$lift       = isset( $row['lift'] ) ? (float) $row['lift'] : null;
 
-			// AHA #2 / B8: the per-opportunity estimated PROFIT lift (the
-			// merchant-meaningful figure). WooCommerce stores only a profit
-			// figure, so the kind is always "profit" when a positive value is
-			// present, and the row LABELS it as such; it is never shown styled
-			// as profit without saying so, and a revenue value is never
-			// mislabelled (there is no revenue column to confuse it with).
-			$profit                = isset( $row['estimated_profit'] ) ? (float) $row['estimated_profit'] : 0.0;
+			// AHA #2 / B8: the per-opportunity estimated profit per month
+			// (Mining\OpportunityProfit: a monthly figure, counting only the
+			// attach rate above the base rate). WooCommerce stores only a
+			// profit figure, so the kind is always "profit" when a positive
+			// value is present, and the row LABELS it as such.
+			// A pair below the evidence floor shows no figure.
+			$profit                = ProfitFigure::shown_profit( $row, (int) ( $row['pair_orders'] ?? 0 ) );
 			$est_monthly_lift      = $profit > 0.0 ? $profit : null;
 			$est_monthly_lift_kind = $est_monthly_lift !== null ? 'profit' : null;
 

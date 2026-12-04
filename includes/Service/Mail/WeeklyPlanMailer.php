@@ -94,9 +94,9 @@ final class WeeklyPlanMailer {
 			// phpcs:ignore WordPress.WP.AlternativeFunctions.parse_url_parse_url -- $site_url is always an absolute URL from site_url(); the wp_parse_url() wrapper only differs for relative URLs on legacy PHP, and it is not loaded in the dependency-free unit harness.
 			? (string) parse_url( $site_url, PHP_URL_HOST )
 			: 'wc-store';
-		$admin_url  = function_exists( 'admin_url' ) ? admin_url( 'admin.php?page=mbawoo-weekly-plan' ) : '#';
-		$manage_url = function_exists( 'admin_url' ) ? admin_url( 'admin.php?page=mbawoo-settings#weekly-plan-email' ) : '#';
-		$unsub_url  = function_exists( 'admin_url' ) ? admin_url( 'admin.php?page=mbawoo-settings#weekly-plan-email' ) : '#';
+		$admin_url  = function_exists( 'admin_url' ) ? admin_url( 'admin.php?page=mbawoo-overview' ) : '#';
+		$manage_url = function_exists( 'admin_url' ) ? admin_url( 'admin.php?page=mbawoo-settings&tab=general#weekly-plan-email' ) : '#';
+		$unsub_url  = function_exists( 'admin_url' ) ? admin_url( 'admin.php?page=mbawoo-settings&tab=general#weekly-plan-email' ) : '#';
 
 		$actions = is_array( $plan['actions'] ?? null ) ? $plan['actions'] : array();
 

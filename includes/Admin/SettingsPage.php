@@ -14,6 +14,8 @@ namespace MarketBasketAnalysis\WooCommerce\Admin;
 
 use MarketBasketAnalysis\WooCommerce\Cron\Dispatcher;
 use MarketBasketAnalysis\WooCommerce\Frontend\BundleTypes;
+use MarketBasketAnalysis\WooCommerce\Pro\LicenseGate;
+use MarketBasketAnalysis\WooCommerce\Pro\PlanSteps;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -32,6 +34,9 @@ final class SettingsPage {
 	public const SECTION_COST           = 'mbawoo_settings_section_cost';
 	public const SECTION_SCORING        = 'mbawoo_settings_section_scoring';
 	public const SECTION_AI             = 'mbawoo_settings_section_ai';
+	public const SECTION_AI_OWN         = 'mbawoo_settings_section_ai_own';
+	public const SECTION_PLACEMENT      = 'mbawoo_settings_section_placement';
+	public const SECTION_PRO            = 'mbawoo_settings_section_pro';
 	public const GROUP                  = 'mbawoo_settings_group';
 
 	/**
@@ -45,9 +50,9 @@ final class SettingsPage {
 		'general'       => 'General',
 		'mining'        => 'Mining',
 		'bundles'       => 'Bundles',
-		'cost-scoring'  => 'Cost & Scoring',
+		'cost-scoring'  => 'Scoring',
 		'notifications' => 'Notifications',
-		'ai'            => 'AI Catalog Pairing',
+		'ai'            => 'AI',
 	);
 
 	/**
@@ -59,18 +64,37 @@ final class SettingsPage {
 	 */
 	private const SECTION_TO_TAB = array(
 		self::SECTION_GENERAL        => 'general',
+		self::SECTION_PLACEMENT      => 'general',
 		self::SECTION_POST_PURCHASE  => 'general',
 		self::SECTION_CART_DRAWER    => 'general',
+		self::SECTION_PRO            => 'general',
 		self::SECTION_RETENTION      => 'general',
 		self::SECTION                => 'mining',
 		self::SECTION_AUTOMINE       => 'mining',
 		self::SECTION_BUNDLE         => 'bundles',
 		self::SECTION_BUNDLE_BUILDER => 'bundles',
-		self::SECTION_COST           => 'cost-scoring',
+		// Product cost sits on General, which every plan can open: the Free
+		// plan shows a profit figure on the top opportunities, and that
+		// needs the cost source. Only Scoring stays on the Plus tab.
+		self::SECTION_COST           => 'general',
 		self::SECTION_SCORING        => 'cost-scoring',
 		self::SECTION_NOTIFICATIONS  => 'notifications',
-		\MarketBasketAnalysis\WooCommerce\Admin\WeeklyPlanEmailSettings::SECTION => 'notifications',
+		// The weekly summary email is one of the kept emails on every plan,
+		// so its section sits on General, not on the Plus Notifications tab.
+		\MarketBasketAnalysis\WooCommerce\Admin\WeeklyPlanEmailSettings::SECTION => 'general',
 		self::SECTION_AI             => 'ai',
+		self::SECTION_AI_OWN         => 'ai',
+	);
+
+	/**
+	 * Registered options whose settings field shows a value but has no form
+	 * input of its own (the webhook signing secret is changed by its own
+	 * Re-generate button). A tab save never writes these.
+	 *
+	 * @var string[]
+	 */
+	private const DISPLAY_ONLY_OPTIONS = array(
+		'mbawoo_notification_webhook_secret',
 	);
 
 
@@ -86,8 +110,10 @@ final class SettingsPage {
 	 */
 	private const SECTION_ANCHORS = array(
 		self::SECTION_GENERAL        => 'mbawoo-section-general',
+		self::SECTION_PLACEMENT      => 'mbawoo-section-placement',
 		self::SECTION_POST_PURCHASE  => 'mbawoo-section-post-purchase',
 		self::SECTION_CART_DRAWER    => 'mbawoo-section-cart-drawer',
+		self::SECTION_PRO            => 'mbawoo-section-pro',
 		self::SECTION_RETENTION      => 'mbawoo-section-retention',
 		self::SECTION                => 'mbawoo-section-mining-defaults',
 		self::SECTION_AUTOMINE       => 'mbawoo-section-auto-mining',
@@ -98,6 +124,7 @@ final class SettingsPage {
 		self::SECTION_NOTIFICATIONS  => 'mbawoo-section-notifications',
 		\MarketBasketAnalysis\WooCommerce\Admin\WeeklyPlanEmailSettings::SECTION => 'mbawoo-section-weekly-plan-email',
 		self::SECTION_AI             => 'mbawoo-section-ai',
+		self::SECTION_AI_OWN         => 'mbawoo-section-ai-own',
 	);
 
 	/**
@@ -112,6 +139,7 @@ final class SettingsPage {
 	private const SECTION_HELP = array(
 		self::SECTION_GENERAL        => Help::CAMPAIGN_SETTINGS_GENERAL,
 		self::SECTION_POST_PURCHASE  => Help::CAMPAIGN_SETTINGS_POST_PURCHASE,
+		self::SECTION_PRO            => Help::CAMPAIGN_SETTINGS_PRO,
 		self::SECTION_RETENTION      => Help::CAMPAIGN_SETTINGS_RETENTION,
 		self::SECTION_BUNDLE         => Help::CAMPAIGN_SETTINGS_BUNDLES,
 		self::SECTION_BUNDLE_BUILDER => Help::CAMPAIGN_SETTINGS_BUNDLE_BUILDER,
@@ -123,12 +151,123 @@ final class SettingsPage {
 	public function register_hooks(): void {
 		add_action( 'admin_menu', array( $this, 'register_menu' ), 61 );
 		add_action( 'admin_init', array( $this, 'register_settings' ) );
+		// Every option shares one settings group, and options.php writes
+		// every option of the group on each save. Narrow that list to the
+		// options of the tab that was submitted, so saving one tab never
+		// resets another.
+		add_filter( 'allowed_options', array( $this, 'limit_save_to_submitted_tab' ) );
+		// Check the licence with the MBA licence server whenever the key
+		// changes. Saving the Settings page with a new key is the trigger,
+		// so there is no separate "validate" button, and nothing is sent
+		// while the field is empty.
+		add_action( 'update_option_' . PlusConnection::OPT_LICENSE_KEY, array( $this, 'on_license_key_changed' ), 10, 2 );
+		add_action( 'add_option_' . PlusConnection::OPT_LICENSE_KEY, array( $this, 'on_license_key_added' ), 10, 2 );
 		// Webhook secret (re-)generate button: a tiny admin-post handler
 		// that writes a fresh 64-char random string into the option then
 		// redirects back to the Notifications tab.
 		add_action( 'admin_post_mbawoo_regenerate_webhook_secret', array( $this, 'handle_regenerate_webhook_secret' ) );
 	}
 
+	/**
+	 * The licence key changed: check the new one. An emptied key clears
+	 * the stored status and contacts no server.
+	 *
+	 * @param mixed $old_value
+	 * @param mixed $new_value
+	 */
+	public function on_license_key_changed( $old_value, $new_value ): void {
+		( new LicenseGate() )->validate_remote( (string) $new_value );
+	}
+
+	/**
+	 * The licence key was stored for the first time (the option did not
+	 * exist yet): check it.
+	 *
+	 * @param mixed $option
+	 * @param mixed $value
+	 */
+	public function on_license_key_added( $option, $value ): void {
+		if ( trim( (string) $value ) !== '' ) {
+			( new LicenseGate() )->validate_remote( (string) $value );
+		}
+	}
+
+	/**
+	 * `allowed_options` filter. On a save of this settings group, cut the
+	 * group's option list down to the options of the submitted tab
+	 * (options_to_save()). options.php then sanitizes and writes only those;
+	 * every other option keeps its stored value.
+	 *
+	 * @param mixed $allowed Option names keyed by settings group.
+	 * @return mixed
+	 */
+	public function limit_save_to_submitted_tab( $allowed ) {
+		// phpcs:disable WordPress.Security.NonceVerification.Missing -- read-only: narrows which options options.php writes; options.php verifies the nonce before it writes anything.
+		$group = isset( $_POST['option_page'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['option_page'] ) ) : '';
+		if ( self::GROUP !== $group || ! is_array( $allowed ) || ! isset( $allowed[ self::GROUP ] ) || ! is_array( $allowed[ self::GROUP ] ) ) {
+			return $allowed;
+		}
+		$tab    = isset( $_POST['mbawoo_tab'] ) ? sanitize_key( wp_unslash( (string) $_POST['mbawoo_tab'] ) ) : '';
+		$posted = array_map( 'strval', array_keys( $_POST ) );
+		// phpcs:enable WordPress.Security.NonceVerification.Missing
+
+		global $wp_settings_fields;
+		$fields = isset( $wp_settings_fields[ self::SLUG ] ) && is_array( $wp_settings_fields[ self::SLUG ] ) ? $wp_settings_fields[ self::SLUG ] : array();
+
+		$allowed[ self::GROUP ] = $this->options_to_save( $allowed[ self::GROUP ], $tab, $fields, $posted );
+		return $allowed;
+	}
+
+	/**
+	 * The options one save writes.
+	 *
+	 * With a known tab: the registered options whose field renders on that
+	 * tab. An option of that tab that is missing from the POST is still
+	 * written, so an unchecked checkbox or an emptied multi-select saves as
+	 * off. Nothing is written for a tab that shows the upgrade card, and a
+	 * display-only option is never written.
+	 *
+	 * Without a known tab (a form that does not name one): only the options
+	 * present in the POST.
+	 *
+	 * Options of other tabs are never in the result, so they keep their
+	 * stored values.
+	 *
+	 * @param array<int|string, mixed> $registered Option names registered to the group.
+	 * @param string                   $tab        The submitted tab slug.
+	 * @param array<string, mixed>     $fields     Settings fields by section id (the `$wp_settings_fields` entry for this page); each field id is an option name.
+	 * @param string[]                 $posted     Keys present in the POST.
+	 * @return string[]
+	 */
+	public function options_to_save( array $registered, string $tab, array $fields, array $posted ): array {
+		$registered = array_values( array_diff( array_map( 'strval', $registered ), self::DISPLAY_ONLY_OPTIONS ) );
+
+		if ( ! isset( self::TABS[ $tab ] ) ) {
+			return array_values( array_intersect( $registered, $posted ) );
+		}
+		if ( $this->tab_shows_upgrade_card( $tab ) ) {
+			return array();
+		}
+
+		$on_tab = array();
+		foreach ( $fields as $section_id => $section_fields ) {
+			if ( ! is_array( $section_fields ) || ! $this->section_renders_on_tab( (string) $section_id, $tab ) ) {
+				continue;
+			}
+			foreach ( array_keys( $section_fields ) as $field_id ) {
+				$on_tab[] = (string) $field_id;
+			}
+		}
+		return array_values( array_intersect( $registered, $on_tab ) );
+	}
+
+	/**
+	 * True when the tab renders the Plus upgrade card in place of its
+	 * fields. Always false in the WordPress.org build, which locks nothing.
+	 */
+	private function tab_shows_upgrade_card( string $tab ): bool {
+		return false;
+	}
 
 	public function register_menu(): void {
 		// Ordering is handled centrally by
@@ -168,6 +307,9 @@ final class SettingsPage {
 			'mbawoo_auto_mining_cadence_days'        => array( $this, 'sanitize_positive_int' ),
 			'mbawoo_velocity_trigger_threshold'      => array( $this, 'sanitize_velocity_trigger_threshold' ),
 			'mbawoo_default_window_days'             => array( $this, 'sanitize_positive_int' ),
+			PlusConnection::OPT_LICENSE_KEY          => array( $this, 'sanitize_license_key' ),
+			\MarketBasketAnalysis\WooCommerce\Ai\ManagedAiClient::OPT_ENABLED => array( $this, 'sanitize_yes_no' ),
+			\MarketBasketAnalysis\WooCommerce\Frontend\FbtAutoPlacement::OPT_ENABLED => array( $this, 'sanitize_yes_no' ),
 			'mbawoo_alert_email'                     => 'sanitize_email',
 			'mbawoo_min_opportunity_score'           => array( $this, 'sanitize_positive_float' ),
 			'mbawoo_webhook_url'                     => 'esc_url_raw',
@@ -176,12 +318,12 @@ final class SettingsPage {
 			// when another tab is saved (field absent from the POST).
 			\MarketBasketAnalysis\WooCommerce\Email\PostInstallSequence::OPT_ENABLED => array( \MarketBasketAnalysis\WooCommerce\Email\PostInstallSequence::class, 'sanitize_setting' ),
 			'mbawoo_default_cost_mode'               => array( $this, 'sanitize_cost_mode' ),
-			'mbawoo_cost_meta_key'                   => 'sanitize_text_field',
+			'mbawoo_cost_meta_key'                   => array( $this, 'sanitize_cost_meta_key' ),
 			'mbawoo_default_scoring_mode'            => array( $this, 'sanitize_scoring_mode' ),
 			'mbawoo_ai_provider'                     => array( $this, 'sanitize_ai_provider' ),
-			'mbawoo_ai_anthropic_api_key'            => 'sanitize_text_field',
+			'mbawoo_ai_anthropic_api_key'            => array( $this, 'sanitize_anthropic_key' ),
 			'mbawoo_ai_anthropic_model'              => 'sanitize_text_field',
-			'mbawoo_ai_openai_api_key'               => 'sanitize_text_field',
+			'mbawoo_ai_openai_api_key'               => array( $this, 'sanitize_openai_key' ),
 			'mbawoo_ai_openai_model'                 => 'sanitize_text_field',
 			'mbawoo_ai_max_tokens'                   => array( $this, 'sanitize_positive_int' ),
 			'mbawoo_ai_max_products'                 => array( $this, 'sanitize_positive_int' ),
@@ -228,44 +370,68 @@ final class SettingsPage {
 			)
 		);
 
-		// Post-purchase upsell (storefront). Surfaces 1-3 mined
-		// recommendations on the WooCommerce Thank You / order-received
-		// page with a one-click add-to-cart CTA. It reads the same scored
-		// opportunities the PDP widget does, so it lives on the General
-		// tab. On by default.
+		// Widget placement: Frequently bought together on product pages.
+		// Opt-in, off by default. The setup hub switches it on in one click.
 		add_settings_section(
-			self::SECTION_POST_PURCHASE,
-			__( 'Post-purchase upsell (storefront)', 'marketbasketanalysis' ),
+			self::SECTION_PLACEMENT,
+			__( 'Widget placement: product pages', 'marketbasketanalysis' ),
 			static function (): void {
-				echo '<p>' . esc_html__( 'Show recommended add-on products on the order confirmation (Thank You) page, each with a one-click add-to-cart button. Uses the same mined recommendations as the Frequently Bought Together widget. When there are no recommendations for the items just purchased, nothing renders.', 'marketbasketanalysis' ) . '</p>';
+				echo '<p>' . esc_html__( 'Show "Frequently bought together" on every product page, below the product details and above related products. A product page shows it once that product has a pair. If you already placed the block or the shortcode in your product template, leave this off, or the plugin shows the one that appears first and skips the other.', 'marketbasketanalysis' ) . '</p>';
 			},
 			self::SLUG
 		);
 		add_settings_field(
-			\MarketBasketAnalysis\WooCommerce\Storefront\PostPurchaseRenderer::OPT_ENABLED,
-			__( 'Enable post-purchase upsell', 'marketbasketanalysis' ),
+			\MarketBasketAnalysis\WooCommerce\Frontend\FbtAutoPlacement::OPT_ENABLED,
+			__( 'Show on product pages', 'marketbasketanalysis' ),
 			array( $this, 'render_yes_no_select' ),
 			self::SLUG,
-			self::SECTION_POST_PURCHASE,
+			self::SECTION_PLACEMENT,
 			array(
-				'option'      => \MarketBasketAnalysis\WooCommerce\Storefront\PostPurchaseRenderer::OPT_ENABLED,
-				'description' => __( 'When enabled, the Thank You page shows add-on recommendations for the items just purchased. When disabled, the page renders normally with nothing extra.', 'marketbasketanalysis' ),
+				'option'      => \MarketBasketAnalysis\WooCommerce\Frontend\FbtAutoPlacement::OPT_ENABLED,
+				'description' => __( 'Yes shows the widget on every product page. No (the default) shows it only where you placed the block or shortcode yourself.', 'marketbasketanalysis' ),
 			)
 		);
-		add_settings_field(
-			\MarketBasketAnalysis\WooCommerce\Storefront\PostPurchaseRenderer::OPT_MAX_ITEMS,
-			__( 'Maximum items', 'marketbasketanalysis' ),
-			array( $this, 'render_bounded_select' ),
-			self::SLUG,
-			self::SECTION_POST_PURCHASE,
-			array(
-				'option'      => \MarketBasketAnalysis\WooCommerce\Storefront\PostPurchaseRenderer::OPT_MAX_ITEMS,
-				'step'        => '1',
-				'min'         => 1,
-				'max'         => 3,
-				'description' => __( 'How many recommended products to show on the Thank You page (1 to 3). Default 3.', 'marketbasketanalysis' ),
-			)
-		);
+
+		// Post-purchase offers (storefront). Shows 1-3 mined recommendations
+		// on the WooCommerce order-received (thank-you) page, each with an
+		// add-to-cart button. Opt-in per store, off by default. It offers
+		// only order-based pairs at or above the evidence floor.
+		if ( \MarketBasketAnalysis\WooCommerce\FeatureFlags::post_purchase_enabled() ) {
+			add_settings_section(
+				self::SECTION_POST_PURCHASE,
+				__( 'Widget placement: post-purchase offers', 'marketbasketanalysis' ),
+				static function (): void {
+					echo '<p>' . esc_html__( 'Show up to three recommended products on the order-received page, the page a shopper sees right after paying, below the order details. Each has an add-to-cart button. The offers come from pairs your customers bought together at least three times; pairs suggested by AI are not offered here. Off until you switch it on. When there is nothing to recommend for the items just bought, the page shows nothing extra.', 'marketbasketanalysis' ) . '</p>';
+				},
+				self::SLUG
+			);
+			add_settings_field(
+				\MarketBasketAnalysis\WooCommerce\Storefront\PostPurchaseRenderer::OPT_ENABLED,
+				__( 'Show post-purchase offers', 'marketbasketanalysis' ),
+				array( $this, 'render_yes_no_select' ),
+				self::SLUG,
+				self::SECTION_POST_PURCHASE,
+				array(
+					'option'      => \MarketBasketAnalysis\WooCommerce\Storefront\PostPurchaseRenderer::OPT_ENABLED,
+					'default'     => 'no',
+					'description' => __( 'Yes shows the offers on the order-received page. No (the default) leaves the page as WooCommerce renders it.', 'marketbasketanalysis' ),
+				)
+			);
+			add_settings_field(
+				\MarketBasketAnalysis\WooCommerce\Storefront\PostPurchaseRenderer::OPT_MAX_ITEMS,
+				__( 'Maximum items', 'marketbasketanalysis' ),
+				array( $this, 'render_bounded_select' ),
+				self::SLUG,
+				self::SECTION_POST_PURCHASE,
+				array(
+					'option'      => \MarketBasketAnalysis\WooCommerce\Storefront\PostPurchaseRenderer::OPT_MAX_ITEMS,
+					'step'        => '1',
+					'min'         => 1,
+					'max'         => 3,
+					'description' => __( 'How many recommended products to show on the order-received page (1 to 3). Default 3.', 'marketbasketanalysis' ),
+				)
+			);
+		}
 
 		// Slide-out cart drawer (storefront). Opt-in mini-cart on
 		// cart-bearing pages with a free-shipping / AOV progress bar and
@@ -522,7 +688,7 @@ final class SettingsPage {
 				'option'      => BundleTypes::OPT_BYOB_PRICE,
 				'step'        => '0.01',
 				'min'         => 0,
-				'description' => __( 'Mix and match / build a box only. Flat price shown once the shopper has picked the required number of items. Leave at 0 to keep the running subtotal with no fixed price. The price is copy at the block layer: pair it with a WooCommerce coupon for the cart total to drop at checkout.', 'marketbasketanalysis' ),
+				'description' => __( 'Mix and match / build a box only. Flat price shown once the shopper has picked the required number of items. Leave at 0 to keep the running subtotal with no fixed price. The cart charges this price: the difference comes off as a Bundle discount line.', 'marketbasketanalysis' ),
 			)
 		);
 		add_settings_field(
@@ -584,7 +750,7 @@ final class SettingsPage {
 				'max'         => 100,
 				// 0..100 in 5-point steps; 100 (free gift) stays the top option.
 				'select_step' => 5,
-				'description' => __( 'Buy X Get Y only. Discount applied to the gift item. 100 = free. The discount is copy at the block layer: pair it with a WooCommerce coupon for the price to drop at checkout.', 'marketbasketanalysis' ),
+				'description' => __( 'Buy X Get Y only. Discount applied to the gift item. 100 = free. The cart charges this discount: it comes off as a Bundle discount line.', 'marketbasketanalysis' ),
 			)
 		);
 		add_settings_field(
@@ -607,7 +773,7 @@ final class SettingsPage {
 				'max'         => 90,
 				// 0..90 in 5-point steps to keep the list short.
 				'select_step' => 5,
-				'description' => __( 'Customer-facing discount copy shown when the shopper meets the minimum items threshold below. 0 = no discount copy (block still works as a multi-add). The percent is copy only at the block layer: pair it with a WooCommerce coupon (auto-applied, conditions matching items added) for the price to actually drop at checkout.', 'marketbasketanalysis' ),
+				'description' => __( 'Discount the shopper gets on the picked items once they meet the minimum items threshold below. 0 = no discount (block still works as a multi-add). The cart charges this discount: it comes off as a Bundle discount line while the picked items stay in the cart.', 'marketbasketanalysis' ),
 			)
 		);
 		add_settings_field(
@@ -770,7 +936,7 @@ final class SettingsPage {
 		);
 		// Setup tips emails: the same opt-in as the onboarding hub checkbox
 		// (Email\PostInstallSequence). Off by default. Turning it on sends
-		// the welcome now and schedules three follow-ups; turning it off
+		// the welcome now and schedules the follow-ups that are on; turning it off
 		// clears them (option listeners in PostInstallSequence).
 		add_settings_field(
 			\MarketBasketAnalysis\WooCommerce\Email\PostInstallSequence::OPT_ENABLED,
@@ -780,24 +946,23 @@ final class SettingsPage {
 			self::SECTION_NOTIFICATIONS,
 			array(
 				'option'      => \MarketBasketAnalysis\WooCommerce\Email\PostInstallSequence::OPT_ENABLED,
-				'description' => __( 'Four short setup tips emails to your address: one when you turn this on, then after 1, 3, and 7 days. Off by default. Every email has a one-click unsubscribe link.', 'marketbasketanalysis' ),
+				'description' => \MarketBasketAnalysis\WooCommerce\Email\PostInstallSequence::schedule_description() . ' ' . __( 'Off by default. Every email has a one-click unsubscribe link.', 'marketbasketanalysis' ),
 			)
 		);
 
 		// Weekly plan email (#13 Phase 2B). Delegated to a sibling
 		// class so the section's render + sanitize logic doesn't
 		// inflate this monolith further. Belongs visually to the
-		// Notifications tab.
+		// General tab (SECTION_TO_TAB), which every plan can open.
 		\MarketBasketAnalysis\WooCommerce\Admin\WeeklyPlanEmailSettings::register( self::GROUP, self::SLUG );
 
-		// Cost section. Unlocks margin-aware scoring on the HUI
-		// engine; revenue-only engines (fp_growth, sql_pairs) ignore
-		// this entirely.
+		// Product cost section: where the profit figures read cost from.
+		// Renders on the General tab, on every plan (SECTION_TO_TAB).
 		add_settings_section(
 			self::SECTION_COST,
-			__( 'Cost', 'marketbasketanalysis' ),
+			__( 'Product cost', 'marketbasketanalysis' ),
 			static function (): void {
-				echo '<p>' . esc_html__( 'How product cost is resolved for margin-aware scoring. WooCommerce has no native cost-per-item field; if the merchant tracks cost via a meta key (e.g. WooCommerce Cost of Goods plugin), set the key below. HUI uses (revenue - cost * qty) as its utility when this is enabled.', 'marketbasketanalysis' ) . '</p>';
+				echo '<p>' . esc_html__( 'Where product cost comes from for the profit rank. MBA reads the WooCommerce Cost of Goods Sold field when your store has it (WooCommerce 9.5 or newer, with the feature turned on under WooCommerce, Settings, Advanced, Features). If your store keeps cost in a product meta key instead (the WooCommerce Cost of Goods plugin does), set Cost mode to Product meta and name the key below; it also fills in for products the native field leaves empty. A product with no cost shows no profit figure and ranks by lift.', 'marketbasketanalysis' ) . '</p>';
 			},
 			self::SLUG
 		);
@@ -816,7 +981,7 @@ final class SettingsPage {
 			self::SECTION_COST,
 			array(
 				'option'      => 'mbawoo_cost_meta_key',
-				'tooltip'     => __( 'The wp_postmeta key on each product that stores its unit cost. The WooCommerce Cost of Goods plugin uses _wc_cog_cost. Only read when Cost mode above is set to Product meta.', 'marketbasketanalysis' ),
+				'tooltip'     => __( 'The wp_postmeta key on each product that stores its unit cost. The WooCommerce Cost of Goods plugin uses _wc_cog_cost. Read when Cost mode above is set to Product meta, for products the WooCommerce Cost of Goods Sold field does not cover.', 'marketbasketanalysis' ),
 				'description' => __( 'Product meta key holding the unit cost. WC Cost of Goods uses _wc_cog_cost. Only consulted when Cost mode is set to Product meta.', 'marketbasketanalysis' ),
 			)
 		);
@@ -839,15 +1004,30 @@ final class SettingsPage {
 			self::SECTION_SCORING
 		);
 
-		// AI Catalog Pairing. Bring-your-own-key: the merchant
-		// provides an Anthropic or OpenAI API key + model name.
-		// LLM calls happen direct from this server to the provider,
-		// using the merchant's own credentials. We never see the
-		// key or the catalog payload.
+		// AI. Two ways to get it, in this order of simplicity:
+		//  - MBA's managed AI: included with Plus, nothing to set up. It
+		//    contacts MBA's servers, so it is opt-in (one checkbox, off by
+		//    default) and needs a connected Plus licence.
+		//  - The merchant's own Anthropic or OpenAI key, under an Advanced
+		//    heading. When a key is set it always wins: calls go from this
+		//    server straight to the provider, never to MBA.
 		add_settings_section(
 			self::SECTION_AI,
-			__( 'AI Catalog Pairing', 'marketbasketanalysis' ),
+			__( 'AI', 'marketbasketanalysis' ),
 			array( $this, 'render_ai_section_header' ),
+			self::SLUG
+		);
+		add_settings_field(
+			\MarketBasketAnalysis\WooCommerce\Ai\ManagedAiClient::OPT_ENABLED,
+			__( "MBA's AI", 'marketbasketanalysis' ),
+			array( $this, 'render_managed_ai_checkbox' ),
+			self::SLUG,
+			self::SECTION_AI
+		);
+		add_settings_section(
+			self::SECTION_AI_OWN,
+			__( 'Advanced: Use your own AI key instead', 'marketbasketanalysis' ),
+			array( $this, 'render_ai_own_section_header' ),
 			self::SLUG
 		);
 		add_settings_field(
@@ -855,7 +1035,7 @@ final class SettingsPage {
 			__( 'Provider', 'marketbasketanalysis' ),
 			array( $this, 'render_ai_provider_select' ),
 			self::SLUG,
-			self::SECTION_AI
+			self::SECTION_AI_OWN
 		);
 		// The `class` arg gets applied to the wrapping <tr> by WordPress,
 		// so an inline script in render_ai_provider_select() can show/hide
@@ -865,10 +1045,10 @@ final class SettingsPage {
 			__( 'Anthropic API key', 'marketbasketanalysis' ),
 			array( $this, 'render_api_key_input' ),
 			self::SLUG,
-			self::SECTION_AI,
+			self::SECTION_AI_OWN,
 			array(
 				'option'      => 'mbawoo_ai_anthropic_api_key',
-				'description' => __( 'Get one at https://console.anthropic.com. Stored in wp_options on your server; never sent to MBA.', 'marketbasketanalysis' ),
+				'description' => __( 'Get one at https://console.anthropic.com. Stored encrypted on your server; never sent to MBA.', 'marketbasketanalysis' ),
 				'class'       => 'mbawoo-ai-row mbawoo-ai-row-anthropic',
 			)
 		);
@@ -877,7 +1057,7 @@ final class SettingsPage {
 			__( 'Anthropic model', 'marketbasketanalysis' ),
 			array( $this, 'render_ai_model_select' ),
 			self::SLUG,
-			self::SECTION_AI,
+			self::SECTION_AI_OWN,
 			array(
 				'option'      => 'mbawoo_ai_anthropic_model',
 				'provider'    => 'anthropic',
@@ -890,10 +1070,10 @@ final class SettingsPage {
 			__( 'OpenAI API key', 'marketbasketanalysis' ),
 			array( $this, 'render_api_key_input' ),
 			self::SLUG,
-			self::SECTION_AI,
+			self::SECTION_AI_OWN,
 			array(
 				'option'      => 'mbawoo_ai_openai_api_key',
-				'description' => __( 'Get one at https://platform.openai.com/api-keys. Only consulted when Provider is set to OpenAI.', 'marketbasketanalysis' ),
+				'description' => __( 'Get one at https://platform.openai.com/api-keys. Stored encrypted on your server; only used when Provider is set to OpenAI.', 'marketbasketanalysis' ),
 				'class'       => 'mbawoo-ai-row mbawoo-ai-row-openai',
 			)
 		);
@@ -902,7 +1082,7 @@ final class SettingsPage {
 			__( 'OpenAI model', 'marketbasketanalysis' ),
 			array( $this, 'render_ai_model_select' ),
 			self::SLUG,
-			self::SECTION_AI,
+			self::SECTION_AI_OWN,
 			array(
 				'option'      => 'mbawoo_ai_openai_model',
 				'provider'    => 'openai',
@@ -915,7 +1095,7 @@ final class SettingsPage {
 			__( 'Max response tokens', 'marketbasketanalysis' ),
 			array( $this, 'render_bounded_select' ),
 			self::SLUG,
-			self::SECTION_AI,
+			self::SECTION_AI_OWN,
 			array(
 				'option'      => 'mbawoo_ai_max_tokens',
 				'step'        => '256',
@@ -932,7 +1112,7 @@ final class SettingsPage {
 			__( 'Max products considered', 'marketbasketanalysis' ),
 			array( $this, 'render_bounded_select' ),
 			self::SLUG,
-			self::SECTION_AI,
+			self::SECTION_AI_OWN,
 			array(
 				'option'      => 'mbawoo_ai_max_products',
 				'step'        => '10',
@@ -948,7 +1128,7 @@ final class SettingsPage {
 			__( 'Max pairs per run', 'marketbasketanalysis' ),
 			array( $this, 'render_bounded_select' ),
 			self::SLUG,
-			self::SECTION_AI,
+			self::SECTION_AI_OWN,
 			array(
 				'option'      => 'mbawoo_ai_max_pairs',
 				'step'        => '10',
@@ -964,7 +1144,7 @@ final class SettingsPage {
 			__( 'Monthly token budget: assistant chat', 'marketbasketanalysis' ),
 			array( $this, 'render_number_input' ),
 			self::SLUG,
-			self::SECTION_AI,
+			self::SECTION_AI_OWN,
 			array(
 				'option'      => \MarketBasketAnalysis\WooCommerce\Service\Chat\BudgetGuard::OPT_MONTHLY_TOKEN_BUDGET,
 				'step'        => '1000',
@@ -977,7 +1157,7 @@ final class SettingsPage {
 			__( 'Monthly token budget: storefront rationales', 'marketbasketanalysis' ),
 			array( $this, 'render_number_input' ),
 			self::SLUG,
-			self::SECTION_AI,
+			self::SECTION_AI_OWN,
 			array(
 				'option'      => \MarketBasketAnalysis\WooCommerce\Service\Rationale\Budget::OPT_MONTHLY_TOKEN_BUDGET,
 				'step'        => '1000',
@@ -986,6 +1166,165 @@ final class SettingsPage {
 			)
 		);
 
+		// Connect MBA Plus: the licence key field. Both builds. Plus is a
+		// hosted service this plugin connects to, so there is no second
+		// download; the key connects hosted services and nothing else.
+		$this->register_plus_section();
+
+	}
+
+	/**
+	 * The "Connect MBA Plus" section: one licence key field. Ships in both
+	 * builds. Entering a key is opt-in and is the only thing that makes the
+	 * plugin contact the MBA licence server.
+	 */
+	private function register_plus_section(): void {
+		add_settings_section(
+			self::SECTION_PRO,
+			__( 'Connect MBA Plus', 'marketbasketanalysis' ),
+			array( $this, 'render_plus_section_header' ),
+			self::SLUG
+		);
+		add_settings_field(
+			PlusConnection::OPT_LICENSE_KEY,
+			__( 'License key', 'marketbasketanalysis' ),
+			array( $this, 'render_license_field' ),
+			self::SLUG,
+			self::SECTION_PRO
+		);
+	}
+
+	/**
+	 * The header of "Connect MBA Plus": whether the store is connected,
+	 * what connecting does, and exactly what is sent, to which host, and
+	 * when. A store with no licence gets the one "Get Plus" link, which
+	 * opens in a new tab.
+	 */
+	public function render_plus_section_header(): void {
+		$status = ( new LicenseGate() )->current_status();
+		$label  = match ( $status ) {
+			LicenseGate::STATUS_ACTIVE   => __( 'Connected', 'marketbasketanalysis' ),
+			LicenseGate::STATUS_INVALID  => __( 'The MBA license server did not accept this key', 'marketbasketanalysis' ),
+			LicenseGate::STATUS_UNKNOWN  => __( 'Could not reach the MBA license server; hosted services are off until the check succeeds', 'marketbasketanalysis' ),
+			default                       => __( 'Not connected', 'marketbasketanalysis' ),
+		};
+		$color = match ( $status ) {
+			LicenseGate::STATUS_ACTIVE   => '#00a32a',
+			LicenseGate::STATUS_INVALID  => '#d63638',
+			LicenseGate::STATUS_UNKNOWN  => '#dba617',
+			default                       => '#646970',
+		};
+		printf(
+			'<p><span style="display:inline-block;padding:2px 8px;border-radius:3px;background:%s;color:#fff;font-size:11px;">%s</span></p>',
+			esc_attr( $color ),
+			esc_html( $label )
+		);
+		$step = LicenseGate::STATUS_ACTIVE === $status ? PlanSteps::current_step() : null;
+		if ( $step !== null ) {
+			echo '<p>' . esc_html(
+				sprintf(
+					/* translators: %s: plan name, e.g. Plus 500. */
+					__( 'Your plan: %s.', 'marketbasketanalysis' ),
+					PlanSteps::label( $step )
+				)
+			) . '</p>';
+		}
+		echo '<p>' . esc_html__( "MBA Plus is a paid service that runs on MBA's servers. There is nothing else to install: paste your license key here and this plugin connects to it. Connecting switches on the hosted services, starting with MBA's AI (you turn that on separately, on the AI tab). Everything that runs on your own server works the same with or without a key.", 'marketbasketanalysis' ) . '</p>';
+		echo '<p class="description">' . esc_html(
+			sprintf(
+				/* translators: %s: host name of the MBA service. */
+				__( 'What is sent: when you save a key, and about twice a day while a key is saved, the plugin sends the key, your site address and the plugin version to %s to check it. Nothing is sent while this field is empty.', 'marketbasketanalysis' ),
+				PlusConnection::SERVICE_HOST
+			)
+		) . '</p>';
+		if ( LicenseGate::STATUS_ACTIVE !== $status ) {
+			echo '<p>' . wp_kses( PlusConnection::get_plus_link(), Kses::allowed() ) . '</p>';
+		}
+	}
+
+	/**
+	 * The licence key field. The stored key is never printed back: the
+	 * field is empty, with a mask and the last four characters beside it.
+	 * Leaving it empty keeps the stored key.
+	 */
+	public function render_license_field(): void {
+		$masked = PlusConnection::masked_key();
+		printf(
+			'<input type="password" name="%s" value="" class="regular-text" autocomplete="off" placeholder="%s" />',
+			esc_attr( PlusConnection::OPT_LICENSE_KEY ),
+			esc_attr( $masked !== '' ? $masked : __( 'Paste your license key', 'marketbasketanalysis' ) )
+		);
+		if ( $masked !== '' ) {
+			printf(
+				' <label><input type="checkbox" name="%s" value="1" /> %s</label>',
+				esc_attr( PlusConnection::OPT_LICENSE_KEY . '_remove' ),
+				esc_html__( 'Disconnect and remove the saved key', 'marketbasketanalysis' )
+			);
+			echo '<p class="description">' . esc_html__( 'A key is saved. Leave the field empty to keep it, or paste a new key to replace it.', 'marketbasketanalysis' ) . '</p>';
+		} else {
+			echo '<p class="description">' . esc_html__( 'Paste the license key from your MBA Plus email. The key is checked when you save.', 'marketbasketanalysis' ) . '</p>';
+		}
+	}
+
+	/**
+	 * Sanitize the licence key. An empty field keeps the stored key (the
+	 * field never shows it, so empty means "unchanged"); the remove
+	 * checkbox clears it.
+	 *
+	 * @param mixed $value
+	 */
+	public function sanitize_license_key( $value ): string {
+		return $this->sanitize_secret( $value, PlusConnection::OPT_LICENSE_KEY, false );
+	}
+
+	/** @param mixed $value */
+	public function sanitize_anthropic_key( $value ): string {
+		return $this->sanitize_secret( $value, 'mbawoo_ai_anthropic_api_key', true );
+	}
+
+	/** @param mixed $value */
+	public function sanitize_openai_key( $value ): string {
+		return $this->sanitize_secret( $value, 'mbawoo_ai_openai_api_key', true );
+	}
+
+	/**
+	 * Sanitize a secret whose field never shows the stored value.
+	 *
+	 *   - the "remove" checkbox of the field is ticked: the secret is cleared;
+	 *   - the field is empty: the stored value is kept;
+	 *   - otherwise the new value is stored, encrypted when $encrypt is set
+	 *     (the provider keys, Ai\KeyVault).
+	 *
+	 * A value that is already encrypted passes through, because WordPress
+	 * runs a sanitize callback twice when it creates an option.
+	 *
+	 * @param mixed  $value   The submitted value.
+	 * @param string $option  The option the secret is stored in.
+	 * @param bool   $encrypt Whether to encrypt it at rest.
+	 */
+	private function sanitize_secret( $value, string $option, bool $encrypt ): string {
+		$value = is_string( $value ) ? trim( sanitize_text_field( $value ) ) : '';
+		if ( $encrypt && \MarketBasketAnalysis\WooCommerce\Ai\KeyVault::is_encrypted( $value ) ) {
+			return $value;
+		}
+		// phpcs:ignore WordPress.Security.NonceVerification.Missing -- options.php verifies the settings nonce before it runs any sanitize callback.
+		if ( isset( $_POST[ $option . '_remove' ] ) ) {
+			return '';
+		}
+		if ( $value === '' ) {
+			return (string) get_option( $option, '' );
+		}
+		return $encrypt ? \MarketBasketAnalysis\WooCommerce\Ai\KeyVault::encrypt( $value ) : $value;
+	}
+
+	/**
+	 * 'yes' or 'no'. An unticked checkbox is absent from the POST, so
+	 * anything that is not 'yes' is 'no'.
+	 *
+	 * @param mixed $value
+	 */
+	public function sanitize_yes_no( $value ): string {
+		return 'yes' === $value ? 'yes' : 'no';
 	}
 
 
@@ -1057,7 +1396,6 @@ final class SettingsPage {
 		exit;
 	}
 
-
 	public function render(): void {
 		if ( ! current_user_can( AdminMenu::CAPABILITY ) ) {
 			wp_die( esc_html__( 'You do not have permission to access this page.', 'marketbasketanalysis' ) );
@@ -1109,7 +1447,31 @@ final class SettingsPage {
 		$this->do_settings_sections_for_tab( $current_tab );
 		submit_button();
 		echo '</form>';
+		$this->render_tools_links();
 		echo '</div>';
+	}
+
+	/**
+	 * Links to the screens that live under Settings without a menu row of
+	 * their own: API keys, diagnostics and (full build) hosted mining, plus
+	 * the documentation.
+	 */
+	private function render_tools_links(): void {
+		$links = array(
+			admin_url( 'admin.php?page=' . ApiKeyAdminPage::SLUG )  => __( 'API keys', 'marketbasketanalysis' ),
+			admin_url( 'admin.php?page=' . DiagnosticsPage::SLUG ) => __( 'Diagnostics', 'marketbasketanalysis' ),
+			// The setup hub (and its Re-run setup control) is reached from
+			// here once setup is complete; Home links to it only until then.
+			admin_url( 'admin.php?page=' . OnboardingHub::SLUG )   => __( 'Setup guide', 'marketbasketanalysis' ),
+		);
+
+		echo '<h2 id="mbawoo-section-tools" class="' . esc_attr( SectionNav::TARGET_CLASS ) . '">' . esc_html__( 'Support and tools', 'marketbasketanalysis' ) . '</h2>';
+		echo '<p>';
+		foreach ( $links as $url => $label ) {
+			printf( '<a class="button" href="%s">%s</a> ', esc_url( $url ), esc_html( $label ) );
+		}
+		echo wp_kses( Help::link( Help::CAMPAIGN_HELP, __( 'Help and documentation', 'marketbasketanalysis' ) ), Kses::allowed() );
+		echo '</p>';
 	}
 
 	/**
@@ -1233,9 +1595,13 @@ final class SettingsPage {
 		return array(
 			self::SECTION_POST_PURCHASE  => __( 'Post-purchase', 'marketbasketanalysis' ),
 			self::SECTION_CART_DRAWER    => __( 'Cart drawer', 'marketbasketanalysis' ),
+			self::SECTION_PLACEMENT      => __( 'Product pages', 'marketbasketanalysis' ),
+			self::SECTION_PRO            => __( 'MBA Plus', 'marketbasketanalysis' ),
+			self::SECTION_COST           => __( 'Product cost', 'marketbasketanalysis' ),
 			self::SECTION                => __( 'Job defaults', 'marketbasketanalysis' ),
 			self::SECTION_BUNDLE_BUILDER => __( 'Bundle Builder', 'marketbasketanalysis' ),
-			self::SECTION_AI             => __( 'AI catalog', 'marketbasketanalysis' ),
+			self::SECTION_AI             => __( 'AI', 'marketbasketanalysis' ),
+			self::SECTION_AI_OWN         => __( 'Your own key', 'marketbasketanalysis' ),
 			\MarketBasketAnalysis\WooCommerce\Admin\WeeklyPlanEmailSettings::SECTION => __( 'Weekly email', 'marketbasketanalysis' ),
 		);
 	}
@@ -1578,8 +1944,8 @@ final class SettingsPage {
 	public function render_cost_mode_select(): void {
 		$current = (string) get_option( 'mbawoo_default_cost_mode', 'none' );
 		$options = array(
-			'none'         => __( 'None (revenue-only scoring)', 'marketbasketanalysis' ),
-			'product_meta' => __( 'Product meta (looks up cost from the meta key below)', 'marketbasketanalysis' ),
+			'none'         => __( 'Automatic (the WooCommerce Cost of Goods Sold field, when your store has it)', 'marketbasketanalysis' ),
+			'product_meta' => __( 'Product meta (also looks up cost from the meta key below)', 'marketbasketanalysis' ),
 		);
 		echo '<select name="mbawoo_default_cost_mode">';
 		foreach ( $options as $value => $label ) {
@@ -1593,7 +1959,7 @@ final class SettingsPage {
 		echo '</select>';
 		echo wp_kses(
 			$this->field_tooltip(
-				__( 'Where product unit cost comes from for margin-aware scoring. None ignores cost and ranks on revenue only. Product meta reads each product unit cost from the meta key below, so HUI can rank bundles by profit.', 'marketbasketanalysis' ),
+				__( 'Where product unit cost comes from for the profit figures. Automatic reads the WooCommerce Cost of Goods Sold field. Product meta also reads each product unit cost from the meta key below, for stores that keep cost outside that field.', 'marketbasketanalysis' ),
 				'mbawoo_default_cost_mode'
 			),
 			Kses::allowed()
@@ -1627,16 +1993,135 @@ final class SettingsPage {
 		echo '</p>';
 	}
 
+	/**
+	 * The AI section header: one or two plain sentences about where the
+	 * store's AI comes from right now, and, with managed AI on, this
+	 * month's usage from the usage endpoint.
+	 */
 	public function render_ai_section_header(): void {
+		$own_key   = ( new \MarketBasketAnalysis\WooCommerce\Ai\AiClientFactory() )->is_configured();
+		$connected = PlusConnection::is_connected();
+		$managed   = \MarketBasketAnalysis\WooCommerce\Ai\ManagedAiClient::is_available();
+
+		if ( $own_key ) {
+			echo '<p><strong>' . esc_html__( 'Your own AI key is in use.', 'marketbasketanalysis' ) . '</strong> '
+				. esc_html__( "It always takes priority: AI requests go from your server straight to your provider, and nothing goes to MBA's AI.", 'marketbasketanalysis' ) . '</p>';
+		} elseif ( $managed ) {
+			echo '<p><strong>' . esc_html__( 'AI is included with Plus.', 'marketbasketanalysis' ) . '</strong> '
+				. esc_html__( 'There is no key to set up. After each analysis, AI suggests pairs for products with no order history yet and sense-checks your top pairs.', 'marketbasketanalysis' ) . '</p>';
+			$usage = self::managed_ai_usage_text();
+			if ( $usage !== '' ) {
+				echo '<p>' . esc_html( $usage ) . '</p>';
+			}
+		} elseif ( $connected ) {
+			echo '<p><strong>' . esc_html__( 'AI is included with Plus.', 'marketbasketanalysis' ) . '</strong> '
+				. esc_html__( 'Tick the box below to switch it on. There is no key to set up.', 'marketbasketanalysis' ) . '</p>';
+		} else {
+			echo '<p>' . esc_html__( 'AI suggests pairs for products with no order history yet, sense-checks your top pairs, and writes bundle copy. It is included with MBA Plus with no setup, or you can use your own AI key below on any plan.', 'marketbasketanalysis' ) . '</p>';
+			echo '<p>' . wp_kses( PlusConnection::get_plus_link(), Kses::allowed() ) . '</p>';
+		}
+
+		$notice = self::ai_last_status_text();
+		if ( $notice !== '' && ! $own_key ) {
+			echo '<p style="padding:0.5em 0.75em;background:#fcf9e8;border-left:4px solid #dba617;">' . esc_html( $notice ) . '</p>';
+		}
+		echo '<p class="description">';
+		echo wp_kses( Help::link( Help::CAMPAIGN_AI_MODEL, __( 'How AI is used', 'marketbasketanalysis' ) ), Kses::allowed() );
+		echo '</p>';
+	}
+
+	/**
+	 * This month's managed AI usage in plain words, or '' when it cannot
+	 * be read. Asks the usage endpoint (cached for ten minutes); only ever
+	 * called when managed AI is on.
+	 */
+	private static function managed_ai_usage_text(): string {
+		$usage = ( new \MarketBasketAnalysis\WooCommerce\Ai\ManagedAiClient() )->usage();
+		if ( ! $usage['ok'] || ! isset( $usage['budget_usd'], $usage['spent_usd'] ) ) {
+			return '';
+		}
+		$budget = (float) $usage['budget_usd'];
+		$spent  = (float) $usage['spent_usd'];
+		$share  = $budget > 0.0 ? (int) round( min( 1.0, $spent / $budget ) * 100 ) : 0;
+		$resets = self::plain_date( (string) ( $usage['resets_on'] ?? '' ) );
+		if ( $resets === '' ) {
+			return sprintf(
+				/* translators: %d: percentage of this month's AI allowance used. */
+				__( 'This month you have used %d percent of your AI allowance.', 'marketbasketanalysis' ),
+				$share
+			);
+		}
+		return sprintf(
+			/* translators: 1: percentage of this month's AI allowance used, 2: the date it resets. */
+			__( 'This month you have used %1$d percent of your AI allowance. It resets on %2$s.', 'marketbasketanalysis' ),
+			$share,
+			$resets
+		);
+	}
+
+	/**
+	 * A plain sentence when the last AI step could not run, or '' when it
+	 * ran or never ran. Read from a stored value; contacts no server.
+	 */
+	private static function ai_last_status_text(): string {
+		$status = get_option( \MarketBasketAnalysis\WooCommerce\Mining\AiSuggestions::OPT_STATUS, array() );
+		$code   = is_array( $status ) ? (string) ( $status['code'] ?? '' ) : '';
+		$resets = is_array( $status ) ? self::plain_date( (string) ( $status['resets_on'] ?? '' ) ) : '';
+		switch ( $code ) {
+			case \MarketBasketAnalysis\WooCommerce\Ai\ManagedAiClient::ERROR_BUDGET_EXHAUSTED:
+				return $resets !== ''
+					? sprintf(
+						/* translators: %s: the date the AI allowance resets. */
+						__( 'This month\'s AI allowance is used up. It resets on %s. Your analysis runs as usual; only the AI suggestions pause.', 'marketbasketanalysis' ),
+						$resets
+					)
+					: __( 'This month\'s AI allowance is used up. Your analysis runs as usual; only the AI suggestions pause.', 'marketbasketanalysis' );
+			case \MarketBasketAnalysis\WooCommerce\Ai\ManagedAiClient::ERROR_PLUS_REQUIRED:
+			case \MarketBasketAnalysis\WooCommerce\Ai\ManagedAiClient::ERROR_UNAUTHORIZED:
+				return __( "MBA's AI did not accept this store's license on the last analysis. Check the key under Connect MBA Plus.", 'marketbasketanalysis' );
+			case \MarketBasketAnalysis\WooCommerce\Ai\ManagedAiClient::ERROR_AI_UNAVAILABLE:
+			case \MarketBasketAnalysis\WooCommerce\Ai\ManagedAiClient::ERROR_TRANSPORT:
+				return __( "MBA's AI was not reachable on the last analysis. The analysis finished without it, and the next one tries again.", 'marketbasketanalysis' );
+			default:
+				return '';
+		}
+	}
+
+	/** A date from the backend (YYYY-MM-DD or ISO 8601) in the site's date format, or ''. */
+	private static function plain_date( string $raw ): string {
+		$time = $raw !== '' ? strtotime( $raw ) : false;
+		return false !== $time ? (string) date_i18n( (string) get_option( 'date_format', 'F j, Y' ), $time ) : '';
+	}
+
+	/**
+	 * The managed AI opt-in. Off by default: it sends catalog text to
+	 * MBA's servers, so the merchant has to tick it.
+	 */
+	public function render_managed_ai_checkbox(): void {
+		$option = \MarketBasketAnalysis\WooCommerce\Ai\ManagedAiClient::OPT_ENABLED;
+		printf(
+			'<label><input type="checkbox" name="%s" value="yes"%s /> %s</label>',
+			esc_attr( $option ),
+			checked( get_option( $option, 'no' ), 'yes', false ),
+			esc_html__( "Use MBA's AI for suggestions (sends product names, categories and prices to MBA's servers)", 'marketbasketanalysis' )
+		);
+		echo '<p class="description">' . esc_html(
+			sprintf(
+				/* translators: %s: host name of the MBA service. */
+				__( 'Off by default. When on, and while MBA Plus is connected, each analysis sends your product names, first categories, prices and costs (when set) to %s, plus the names of your top pairs and how many orders held both. Customers and orders are never sent. It does nothing on a store with no connected Plus license, and nothing while your own AI key is set.', 'marketbasketanalysis' ),
+				PlusConnection::SERVICE_HOST
+			)
+		) . '</p>';
+	}
+
+	/** The header of the Advanced own-key section. */
+	public function render_ai_own_section_header(): void {
 		echo '<p>'
 			. esc_html__(
-				'Configure the LLM provider for the ai_catalog engine, AI bundle copy, and catalog enrichment. You bring your own Anthropic or OpenAI API key; the plugin calls the provider directly from this server using your credentials. MarketBasketAnalysis never sees the key or the catalog payload. Every AI feature is free for every tier: each needs only your provider key, and the provider bills you directly.',
+				"Bring your own Anthropic or OpenAI API key instead. The plugin then calls your provider directly from this server with your key, your provider bills you, and MarketBasketAnalysis never sees the key or what is sent. Your own key works on every plan and, when set, is always used in place of MBA's AI. With your own key, each analysis sends one small request to sense-check your top pairs; a whole-catalog pairing request is sent only when you start an AI pairing run.",
 				'marketbasketanalysis'
 			)
 			. '</p>';
-		echo '<p class="description">';
-		echo wp_kses( Help::link( Help::CAMPAIGN_AI_MODEL, __( 'Choosing a provider and model', 'marketbasketanalysis' ) ), Kses::allowed() );
-		echo '</p>';
 	}
 
 	public function render_ai_provider_select(): void {
@@ -1667,24 +2152,32 @@ final class SettingsPage {
 	}
 
 	/**
-	 * Render an obfuscated password input for API keys. Like the
-	 * plain text field but with input type=password so browser
-	 * autofill / shoulder-surfing doesn't surface the value.
+	 * A provider key field. The stored key is never printed back into the
+	 * form: the field is empty, with a mask and the last four characters
+	 * as its placeholder. Leaving it empty keeps the stored key; the
+	 * checkbox beside it removes it.
+	 *
+	 * @param array<string, mixed> $args
 	 */
 	public function render_api_key_input( array $args ): void {
 		$option = (string) ( $args['option'] ?? '' );
 		if ( $option === '' ) {
 			return;
 		}
-		$value = (string) get_option( $option, '' );
-		// Show a masked preview if a key is set, otherwise empty.
-		// The full value is still POSTed when the merchant saves
-		// the form (form re-renders with the actual value).
+		$masked = \MarketBasketAnalysis\WooCommerce\Ai\KeyVault::masked( $option );
 		printf(
-			'<input type="password" name="%s" value="%s" class="regular-text" autocomplete="off" />',
+			'<input type="password" name="%s" value="" class="regular-text" autocomplete="new-password" placeholder="%s" />',
 			esc_attr( $option ),
-			esc_attr( $value )
+			esc_attr( $masked )
 		);
+		if ( $masked !== '' ) {
+			printf(
+				' <label><input type="checkbox" name="%s" value="1" /> %s</label>',
+				esc_attr( $option . '_remove' ),
+				esc_html__( 'Remove the saved key', 'marketbasketanalysis' )
+			);
+			echo '<p class="description">' . esc_html__( 'A key is saved. Leave the field empty to keep it, or paste a new key to replace it.', 'marketbasketanalysis' ) . '</p>';
+		}
 		if ( ! empty( $args['description'] ) ) {
 			printf( '<p class="description">%s</p>', esc_html( (string) $args['description'] ) );
 		}
@@ -1697,7 +2190,7 @@ final class SettingsPage {
 	}
 
 	/**
-	 * Curated Anthropic model choices for the AI Catalog Pairing
+	 * Curated Anthropic model choices for the AI settings
 	 * dropdown. value is the API model id, label the operator-facing
 	 * name. Mirrors the BigCommerce admin's ANTHROPIC_MODELS list so
 	 * the two platforms offer the same picks.
@@ -1714,7 +2207,7 @@ final class SettingsPage {
 	}
 
 	/**
-	 * Curated OpenAI model choices for the AI Catalog Pairing dropdown.
+	 * Curated OpenAI model choices for the AI settings dropdown.
 	 * Mirrors the BigCommerce admin's OPENAI_MODELS list.
 	 *
 	 * @return array<string, string>
@@ -1804,10 +2297,34 @@ final class SettingsPage {
 		return in_array( $value, $allowed, true ) ? $value : 'revenue';
 	}
 
+	/**
+	 * Sanitize the Cost mode. options.php posts every registered option of
+	 * the group, and a field on another tab arrives as null: keep the stored
+	 * value then, so saving an unrelated tab never resets the cost source.
+	 *
+	 * @param mixed $value Raw submitted value.
+	 */
 	public function sanitize_cost_mode( $value ): string {
-		$value   = is_string( $value ) ? strtolower( trim( $value ) ) : '';
 		$allowed = array( 'none', 'product_meta' );
+		if ( null === $value ) {
+			$stored = (string) get_option( 'mbawoo_default_cost_mode', 'none' );
+			return in_array( $stored, $allowed, true ) ? $stored : 'none';
+		}
+		$value = is_string( $value ) ? strtolower( trim( $value ) ) : '';
 		return in_array( $value, $allowed, true ) ? $value : 'none';
+	}
+
+	/**
+	 * Sanitize the cost meta key. Keeps the stored key when the field is
+	 * absent from the POST (another tab was saved), like sanitize_cost_mode().
+	 *
+	 * @param mixed $value Raw submitted value.
+	 */
+	public function sanitize_cost_meta_key( $value ): string {
+		if ( null === $value ) {
+			return (string) get_option( 'mbawoo_cost_meta_key', '' );
+		}
+		return is_string( $value ) ? sanitize_text_field( $value ) : '';
 	}
 
 	public function sanitize_engine( $value ): string {
@@ -1940,6 +2457,9 @@ final class SettingsPage {
 		echo '<p>'
 			. esc_html__( 'Pick a bundle type below: Recommendations (classic), Mix and match / build a box, Quantity / volume breaks, BOGO / Buy X Get Y, or Virtual bundle (group existing products with no new SKU). Only the fields for the selected type take effect.', 'marketbasketanalysis' )
 			. '</p>';
+		echo '<p>'
+			. esc_html__( 'The discount shows in the cart as its own Bundle discount line. It combines with a coupon the shopper enters, except a coupon you marked Individual use only: that coupon applies alone.', 'marketbasketanalysis' )
+			. '</p>';
 	}
 
 	/**
@@ -2060,7 +2580,7 @@ final class SettingsPage {
 			esc_textarea( $text )
 		);
 		echo '<p class="description">'
-			. esc_html__( 'Quantity / volume breaks only. One tier per line in the form min_qty:discount_pct. Example: 3:5 means buy 3 or more, save 5 percent. The discount is copy at the block layer: pair it with a WooCommerce coupon for the price to drop at checkout.', 'marketbasketanalysis' )
+			. esc_html__( 'Quantity / volume breaks only. One tier per line in the form min_qty:discount_pct. Example: 3:5 means buy 3 or more, save 5 percent. The cart charges this discount: it comes off as a Bundle discount line.', 'marketbasketanalysis' )
 			. '</p>';
 	}
 

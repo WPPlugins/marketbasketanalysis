@@ -14,6 +14,7 @@ defined( 'ABSPATH' ) || exit;
 use MarketBasketAnalysis\WooCommerce\Observability\Logger;
 use MarketBasketAnalysis\WooCommerce\Ai\AiClientFactory;
 use MarketBasketAnalysis\WooCommerce\Ai\LlmClientInterface;
+use MarketBasketAnalysis\WooCommerce\Ai\ManagedAiClient;
 
 /**
  * WooCommerce port of
@@ -119,6 +120,21 @@ final class BundleCopyGenerator {
 			return null;
 		}
 
+		// MBA's managed AI (Plus, opted in, no own key) writes the copy on
+		// the hosted backend from the product names alone. Any failure
+		// (budget spent, unavailable) falls back to the templated copy.
+		if ( $client instanceof ManagedAiClient ) {
+			$result = $client->bundle_copy( $clean );
+			$name   = $this->clip( trim( (string) ( $result['name'] ?? '' ) ), self::NAME_MAX_CHARS );
+			if ( ! $result['ok'] || $name === '' ) {
+				return null;
+			}
+			return array(
+				'name'        => $name,
+				'description' => $this->clip( trim( (string) ( $result['description'] ?? '' ) ), self::DESCRIPTION_MAX_CHARS ),
+			);
+		}
+
 		$lines = array();
 		foreach ( $clean as $title ) {
 			$lines[] = '- ' . $title;
@@ -186,7 +202,8 @@ final class BundleCopyGenerator {
 	 */
 	private function configured_client(): ?LlmClientInterface {
 		try {
-			$client = $this->factory->create();
+			// The merchant's own key when set, else managed AI when available.
+			$client = $this->factory->select();
 		} catch ( \Throwable $e ) {
 			return null;
 		}

@@ -29,6 +29,7 @@ declare(strict_types=1);
 
 namespace MarketBasketAnalysis\WooCommerce\Cron;
 
+use MarketBasketAnalysis\WooCommerce\FeatureFlags;
 use MarketBasketAnalysis\WooCommerce\Observability\Sentry;
 use MarketBasketAnalysis\WooCommerce\Ai\ClaudeClient;
 use MarketBasketAnalysis\WooCommerce\Service\Enrichment\CatalogScanner;
@@ -88,6 +89,9 @@ final class EnrichmentScanCron {
 	 * failing scan does not go silent in cron logs.
 	 */
 	public function run(): void {
+		if ( ! FeatureFlags::catalog_tools_enabled() ) {
+			return;
+		}
 		if ( ! self::is_enabled() ) {
 			return;
 		}

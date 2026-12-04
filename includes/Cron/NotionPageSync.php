@@ -19,6 +19,7 @@ declare(strict_types=1);
 
 namespace MarketBasketAnalysis\WooCommerce\Cron;
 
+use MarketBasketAnalysis\WooCommerce\FeatureFlags;
 use MarketBasketAnalysis\WooCommerce\Observability\Sentry;
 use MarketBasketAnalysis\WooCommerce\Service\Integrations\ConnectionRepository;
 use MarketBasketAnalysis\WooCommerce\Service\Integrations\Notion\NotionDelivery;
@@ -58,6 +59,9 @@ final class NotionPageSync {
 	}
 
 	public function tick(): void {
+		if ( ! FeatureFlags::integrations_enabled() ) {
+			return;
+		}
 		global $wpdb;
 		try {
 			$repo     = new ConnectionRepository( $wpdb );

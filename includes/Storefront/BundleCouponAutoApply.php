@@ -10,6 +10,10 @@
  * and removes it again if the shopper drops one, so the price drops without the
  * shopper ever typing a code.
  *
+ * Other coupons: the bundle coupon combines with an ordinary coupon (each is
+ * its own line in the cart totals) and gives way to one the merchant marked
+ * "Individual use only". The rule lives in Storefront\DiscountStacking.
+ *
  * Why the cart hook does the gating: a WooCommerce coupon product restriction
  * only requires ONE of its listed products to be present, so the coupon alone
  * cannot express "buy all N to get the discount." The manager stores every
@@ -66,6 +70,12 @@ final class BundleCouponAutoApply {
 
 		$cart_product_ids = $this->cart_product_ids( $cart );
 
+		// A coupon the merchant marked "Individual use only" is not combined
+		// with a bundle coupon (see DiscountStacking). Bundle coupons are
+		// never individual use themselves, so one on the cart is always the
+		// shopper's own.
+		$individual_use = DiscountStacking::individual_use_coupon_applied( $cart );
+
 		$this->syncing = true;
 		try {
 			foreach ( $active as $entry ) {
@@ -74,11 +84,14 @@ final class BundleCouponAutoApply {
 				if ( $code === '' || $component_ids === array() ) {
 					continue;
 				}
-				$should_apply = BundleCouponManager::cart_has_all( $component_ids, $cart_product_ids );
-				$is_applied   = $cart->has_discount( $code );
-				if ( $should_apply && ! $is_applied ) {
+				$action = DiscountStacking::bundle_coupon_action(
+					BundleCouponManager::cart_has_all( $component_ids, $cart_product_ids ),
+					$cart->has_discount( $code ),
+					$individual_use
+				);
+				if ( 'apply' === $action ) {
 					$cart->apply_coupon( $code );
-				} elseif ( ! $should_apply && $is_applied ) {
+				} elseif ( 'remove' === $action ) {
 					$cart->remove_coupon( $code );
 				}
 			}

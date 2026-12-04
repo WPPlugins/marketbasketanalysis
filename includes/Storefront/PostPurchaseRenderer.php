@@ -39,17 +39,23 @@ use MarketBasketAnalysis\WooCommerce\Frontend\RecommendationsResolver;
  * was already purchased, render_for_order() returns early and the page
  * shows nothing extra. No broken card, no empty heading.
  *
- * Availability: gated on a simple on/off option
- * (mbawoo_post_purchase_enabled, default on). The recommendation data it
- * reads is produced locally by the SQL pairs / FP-Growth engines.
+ * Availability: opt-in per store. It renders only when the merchant
+ * switches it on in Settings (OPT_ENABLED, off by default). It offers
+ * only order-based pairs at or above the evidence floor
+ * (Mining\OpportunityRank::MIN_PAIR_ORDERS_FOR_RANK); a pair suggested by
+ * AI, or bought together fewer times than the floor, is never offered
+ * here. The recommendation data is produced locally by the mining run.
  */
 final class PostPurchaseRenderer {
 
 	/**
-	 * Master toggle option. 'yes' (default) renders the widget on the
-	 * order-received page; anything else suppresses it entirely.
+	 * Per-store opt-in. 'yes' renders the offers on the order-received
+	 * page; anything else (the default) renders nothing. This is a new
+	 * option name on purpose: the earlier `mbawoo_post_purchase_enabled`
+	 * option was seeded as 'yes' on every install, so reading it would
+	 * switch the surface on for stores that never chose it.
 	 */
-	public const OPT_ENABLED = 'mbawoo_post_purchase_enabled';
+	public const OPT_ENABLED = 'mbawoo_post_purchase_offers_enabled';
 
 	/**
 	 * Maximum recommended products shown on the Thank You page. Clamped
@@ -60,6 +66,11 @@ final class PostPurchaseRenderer {
 
 	private const MAX_ITEMS_DEFAULT = 3;
 	private const MAX_ITEMS_CEILING = 3;
+
+	/** True when the merchant switched post-purchase offers on (off by default). */
+	public static function is_enabled(): bool {
+		return get_option( self::OPT_ENABLED, 'no' ) === 'yes';
+	}
 
 	public function register_hooks(): void {
 		// Priority 20 keeps us below WooCommerce's own order-details
@@ -88,7 +99,7 @@ final class PostPurchaseRenderer {
 	}
 
 	private function render( int $order_id ): void {
-		if ( get_option( self::OPT_ENABLED, 'yes' ) !== 'yes' ) {
+		if ( ! self::is_enabled() ) {
 			return;
 		}
 		if ( $order_id <= 0 || ! function_exists( 'wc_get_order' ) ) {
@@ -152,7 +163,7 @@ final class PostPurchaseRenderer {
 	 *
 	 * For each purchased product we pull its top single-antecedent
 	 * recommendations from RecommendationsResolver (same scoring as the
-	 * PDP widget), keep the highest score observed for any candidate,
+	 * PDP widget, order-based pairs at or above the evidence floor only), keep the highest score observed for any candidate,
 	 * exclude anything already on the order, then sort by score
 	 * descending and truncate to $max_items.
 	 *
@@ -177,7 +188,7 @@ final class PostPurchaseRenderer {
 
 		$best = array();
 		foreach ( $purchased_ids as $pid ) {
-			foreach ( $resolver->for_product( $pid, $per_source ) as $rec ) {
+			foreach ( $resolver->for_product_with_evidence( $pid, $per_source ) as $rec ) {
 				// RecommendationsResolver::for_product() guarantees the
 				// product_id / confidence / lift / score keys, so no
 				// defensive coalescing is needed on the offsets here.

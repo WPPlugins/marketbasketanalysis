@@ -445,19 +445,20 @@
 		};
 	}
 
-	/** BOGO: source + gift, gift discounted by getDiscountPct. */
+	/**
+	 * BOGO: buyQty of the source plus getQty of the gift, the gift units
+	 * discounted by getDiscountPct. Quantity-aware so the totals match the
+	 * lines buildPicks() adds and the discount the cart charges.
+	 */
 	function computeBogo( cfg, entries, tc ) {
 		var i18n = cfg.i18n || {};
-		var giftId = parseInt( tc.giftProductId, 10 ) || 0;
 		var pct = parseInt( tc.getDiscountPct, 10 ) || 0;
-		var subtotal = 0;
-		var discountAmt = 0;
-		for ( var i = 0; i < entries.length; i++ ) {
-			subtotal += entries[ i ].price;
-			if ( entries[ i ].productId === giftId ) {
-				discountAmt += entries[ i ].price * ( pct / 100 );
-			}
-		}
+		var buyQty = parseInt( tc.buyQty, 10 ) || 1;
+		var getQty = parseInt( tc.getQty, 10 ) || 1;
+		var sourcePrice = entries.length ? entries[ 0 ].price : 0;
+		var giftPrice = entries.length > 1 ? entries[ 1 ].price : sourcePrice;
+		var subtotal = sourcePrice * buyQty + giftPrice * getQty;
+		var discountAmt = giftPrice * getQty * ( pct / 100 );
 		return {
 			subtotal:      subtotal,
 			discountAmt:   discountAmt,
@@ -527,7 +528,9 @@
 				dom.status.textContent = '';
 			}
 
-			addPicksSerially( picks, 0, function ( err ) {
+			// Tell the server what was picked first, so the cart charges the
+			// discount shown here (Storefront\BundleBuilderDiscount).
+			claimThenAdd( cfg, entries, picks, function ( err ) {
 				if ( err ) {
 					if ( dom.ctaLabel ) {
 						dom.ctaLabel.textContent = ( cfg.i18n && cfg.i18n.tryAgain ) || 'Try again';
@@ -590,6 +593,31 @@
 		return entries
 			.filter( function ( e ) { return e.selected; } )
 			.map( function ( e ) { return { productId: e.productId, quantity: 1 }; } );
+	}
+
+	/**
+	 * Post the picks to the bundle-claim endpoint, then add them to the
+	 * cart. The claim carries product ids and quantities only: the server
+	 * prices the discount itself from the saved bundle settings. A failed
+	 * claim does not block the add.
+	 */
+	function claimThenAdd( cfg, entries, picks, done ) {
+		var sourceId = entries.length ? entries[ 0 ].productId : 0;
+		var body = new URLSearchParams();
+		body.append( 'type', String( cfg.type ) );
+		body.append( 'source_id', String( sourceId ) );
+		picks.forEach( function ( pick ) {
+			body.append( 'items[' + pick.productId + ']', String( pick.quantity && pick.quantity > 0 ? pick.quantity : 1 ) );
+		} );
+		var next = function () {
+			addPicksSerially( picks, 0, done );
+		};
+		fetch( window.location.origin + window.location.pathname + '?wc-ajax=mbawoo_bundle_claim', {
+			method: 'POST',
+			credentials: 'same-origin',
+			headers: { 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json' },
+			body: body
+		} ).then( next, next );
 	}
 
 	function addPicksSerially( picks, index, done ) {

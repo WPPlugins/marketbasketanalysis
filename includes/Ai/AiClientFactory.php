@@ -51,6 +51,44 @@ final class AiClientFactory {
 	}
 
 	/**
+	 * The client an AI feature uses, chosen in this order:
+	 *
+	 *   1. the merchant's own provider key, when one is set. Their own key
+	 *      always wins: no call goes to MBA's servers;
+	 *   2. MBA's managed AI, when MBA Plus is connected and the merchant
+	 *      switched it on (ManagedAiClient::is_available());
+	 *   3. otherwise the own-key client, unconfigured, so callers see
+	 *      is_configured() === false and skip the feature.
+	 *
+	 * The managed client answers the three managed tasks (pairings, sense
+	 * check, bundle copy) through its own methods. It does not take a free
+	 * prompt, so the prompt-only features keep calling create().
+	 */
+	public function select(): LlmClientInterface {
+		try {
+			$own = $this->create();
+		} catch ( \Throwable $e ) {
+			$own = new ClaudeClient();
+		}
+		if ( $own->is_configured() ) {
+			return $own;
+		}
+		if ( ManagedAiClient::is_available() ) {
+			return new ManagedAiClient();
+		}
+		return $own;
+	}
+
+	/** True when any AI is usable: the merchant's own key, or managed AI. */
+	public function ai_available(): bool {
+		try {
+			return $this->select()->is_configured();
+		} catch ( \Throwable $e ) {
+			return false;
+		}
+	}
+
+	/**
 	 * Build the merchant-selected provider's client.
 	 *
 	 * @throws \RuntimeException When the provider name is unknown.

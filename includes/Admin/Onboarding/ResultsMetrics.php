@@ -26,13 +26,10 @@ final class ResultsMetrics {
 	 * @param int   $pairings_found       Product pairings the analysis surfaced
 	 *                                     (mined rules).
 	 * @param int   $bundle_opportunities Active (non-dismissed) opportunity count.
-	 * @param float $total_monthly_lift   Total estimated monthly profit lift across
-	 *                                     ALL active opportunities.
 	 */
 	public function __construct(
 		public readonly int $pairings_found,
-		public readonly int $bundle_opportunities,
-		public readonly float $total_monthly_lift
+		public readonly int $bundle_opportunities
 	) {}
 
 	/**

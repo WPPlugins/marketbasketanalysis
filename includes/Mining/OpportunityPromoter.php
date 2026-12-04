@@ -16,6 +16,7 @@ declare(strict_types=1);
 
 namespace MarketBasketAnalysis\WooCommerce\Mining;
 
+use MarketBasketAnalysis\WooCommerce\Cost\CostResolver;
 use MarketBasketAnalysis\WooCommerce\Repository\BundleProposalRepository;
 use MarketBasketAnalysis\WooCommerce\Repository\OpportunityRepository;
 use MarketBasketAnalysis\WooCommerce\Service\Mining\BundleProposalService;
@@ -26,16 +27,25 @@ final class OpportunityPromoter {
 
 	private const TOP_N = 1000;
 
+	/** AI suggestions promoted per job, on top of TOP_N. */
+	private const TOP_N_AI = 500;
+
 	public function __construct(
 		private readonly \wpdb $wpdb,
 		private readonly OpportunityRepository $opportunities
 	) {}
 
-	public function promote_for_job( int $job_id ): int {
+	/**
+	 * @param int $job_id       The mining job whose rules to promote.
+	 * @param int $transactions Orders the job analyzed; turns each rule's
+	 *                          support back into an order count for the
+	 *                          profit per month figure. 0 leaves profit unset.
+	 */
+	public function promote_for_job( int $job_id, int $transactions = 0 ): int {
 		$rules_table = $this->wpdb->prefix . 'mbawoo_rules';
 		$rows        = $this->wpdb->get_results(
 			$this->wpdb->prepare(
-				"SELECT rule_id, antecedent_json, confidence, lift, revenue_score
+				"SELECT *
 				 FROM {$rules_table}
 				 WHERE job_id = %d",
 				$job_id
@@ -50,7 +60,21 @@ final class OpportunityPromoter {
 		$mode = (string) get_option( 'mbawoo_default_scoring_mode', 'revenue' );
 
 		$opportunities = array();
+		$ai_rows       = array();
 		foreach ( $rows as $row ) {
+			// An AI suggestion has no order statistics to score or to
+			// estimate a profit from. It is promoted on the model's own
+			// confidence (always below an order-based score, so the
+			// storefront prefers real evidence) and carries no profit.
+			if ( PairSource::is_ai( $row ) ) {
+				$ai_rows[] = array(
+					'rule_id'          => (int) $row['rule_id'],
+					'action'           => OpportunityRepository::ACTION_CROSS_SELL,
+					'score'            => max( 0.0, min( 1.0, (float) $row['confidence'] ) ),
+					'estimated_profit' => 0.0,
+				);
+				continue;
+			}
 			$decoded     = json_decode( (string) $row['antecedent_json'], true );
 			$antecedent  = is_array( $decoded ) ? $decoded : array();
 			$itemset_len = count( $antecedent ) + 1; // antecedent + consequent
@@ -67,12 +91,13 @@ final class OpportunityPromoter {
 					? OpportunityRepository::ACTION_BUNDLE
 					: OpportunityRepository::ACTION_CROSS_SELL,
 				'score'            => $score,
-				// v0.2: profit estimation requires per-rule cost data,
-				// not just per-product. revenue_score on HUI with
-				// cost_mode=product_meta is already cost-adjusted,
-				// but we don't surface that as estimated_profit yet.
-				// Tracked separately.
+				// Filled in below, once the list is cut to the top N, so
+				// cost and price are only looked up for rows that survive.
 				'estimated_profit' => 0.0,
+				'consequent_id'    => (int) $row['consequent_id'],
+				'support'          => (float) $row['support'],
+				'confidence'       => $confidence,
+				'lift'             => $lift,
 			);
 		}
 
@@ -84,6 +109,15 @@ final class OpportunityPromoter {
 			static fn ( array $a, array $b ) => $b['score'] <=> $a['score']
 		);
 		$opportunities = array_slice( $opportunities, 0, self::TOP_N );
+		$opportunities = $this->with_estimated_profit( $opportunities, $transactions, $this->window_days_for_job( $job_id ) );
+
+		// AI suggestions ride alongside, outside the top-N cut, so a large
+		// order-based run cannot crowd every suggestion out.
+		usort(
+			$ai_rows,
+			static fn ( array $a, array $b ) => $b['score'] <=> $a['score']
+		);
+		$opportunities = array_merge( $opportunities, array_slice( $ai_rows, 0, self::TOP_N_AI ) );
 
 		// Idempotent: wipe prior opportunities for this job before
 		// re-inserting. Matches the rules-table semantics.
@@ -95,9 +129,148 @@ final class OpportunityPromoter {
 		// the very end of the promote step so the proposals exist as soon as
 		// the mining run finishes. Best-effort: a proposal-seed failure never
 		// breaks the run, and the seed is idempotent per opportunity.
-		$this->seed_bundle_proposals( $job_id );
+		$this->seed_bundle_proposals( $job_id, $transactions );
 
 		return $inserted;
+	}
+
+	/**
+	 * Set each opportunity's profit figure: the estimated profit per month
+	 * from recommending its product (Mining\OpportunityProfit). Cost comes
+	 * from Cost\CostResolver (WooCommerce's native Cost of Goods Sold field,
+	 * else the configured cost meta key); a product with no cost keeps 0.0,
+	 * and the screens say why a row has no figure.
+	 *
+	 * Best-effort: a lookup failure leaves the figures at 0.0 and never
+	 * breaks the mining run.
+	 *
+	 * @param array<int, array<string, mixed>> $opportunities Rows carrying consequent_id, support, confidence and lift.
+	 * @param int                              $transactions  Orders the job analyzed.
+	 * @param int                              $window_days   Days of orders the job covered.
+	 * @return array<int, array<string, mixed>>
+	 */
+	private function with_estimated_profit( array $opportunities, int $transactions, int $window_days ): array {
+		foreach ( array_keys( $opportunities ) as $index ) {
+			$opportunities[ $index ]['estimated_profit'] = 0.0;
+		}
+		if ( $transactions <= 0 || $opportunities === array() ) {
+			return $opportunities;
+		}
+		try {
+			$ids   = array_values( array_unique( array_map( static fn ( array $o ): int => (int) $o['consequent_id'], $opportunities ) ) );
+			$costs = ( new CostResolver( $this->wpdb ) )->get_costs( $ids );
+			if ( $costs === array() ) {
+				return $opportunities;
+			}
+			$prices = array();
+			foreach ( array_keys( $costs ) as $product_id ) {
+				$product               = wc_get_product( $product_id );
+				$prices[ $product_id ] = $product instanceof \WC_Product ? (float) $product->get_price() : 0.0;
+			}
+			foreach ( $opportunities as $index => $opportunity ) {
+				$product_id = (int) $opportunity['consequent_id'];
+				if ( ! isset( $costs[ $product_id ] ) ) {
+					continue;
+				}
+				$opportunities[ $index ]['estimated_profit'] = OpportunityProfit::estimate(
+					(float) $opportunity['support'],
+					$transactions,
+					(float) $opportunity['confidence'],
+					(float) $opportunity['lift'],
+					$window_days,
+					$prices[ $product_id ],
+					$costs[ $product_id ]
+				);
+			}
+		} catch ( \Throwable $e ) {
+			return $opportunities;
+		}
+		return $opportunities;
+	}
+
+	/** Days of orders a job covered (its window_days), never below one. */
+	private function window_days_for_job( int $job_id ): int {
+		$days = (int) $this->wpdb->get_var(
+			$this->wpdb->prepare(
+				'SELECT window_days FROM %i WHERE job_id = %d',
+				$this->wpdb->prefix . 'mbawoo_jobs',
+				$job_id
+			)
+		);
+		return max( 1, $days );
+	}
+
+	/**
+	 * Restate the stored profit figures of the latest finished job under the
+	 * current definition, without mining again. Rows mined before the figure
+	 * became "estimated profit per month" hold a total over the whole mined
+	 * window; everything needed to restate them (support, confidence, lift,
+	 * the job's order count and window, today's price and cost) is already
+	 * stored, so no schema change is involved. Bundles created from those
+	 * opportunities get the same figure. Older jobs are left alone: the
+	 * screens read the latest job only, and the next run replaces it anyway.
+	 *
+	 * Best-effort: returns the number of opportunities restated, 0 on any
+	 * failure or when there is nothing to do.
+	 */
+	public function recompute_latest_job_profit(): int {
+		try {
+			$jobs_table  = $this->wpdb->prefix . 'mbawoo_jobs';
+			$opps_table  = $this->wpdb->prefix . 'mbawoo_opportunities';
+			$rules_table = $this->wpdb->prefix . 'mbawoo_rules';
+
+			$job = $this->wpdb->get_row(
+				$this->wpdb->prepare(
+					'SELECT job_id, transactions_analyzed, window_days FROM %i WHERE status = %s ORDER BY job_id DESC LIMIT 1',
+					$jobs_table,
+					'done'
+				),
+				ARRAY_A
+			);
+			if ( ! is_array( $job ) ) {
+				return 0;
+			}
+			$job_id = (int) $job['job_id'];
+
+			$rows = $this->wpdb->get_results(
+				$this->wpdb->prepare(
+					'SELECT o.opportunity_id, o.estimated_profit, r.consequent_id, r.support, r.confidence, r.lift
+					 FROM %i AS o
+					 INNER JOIN %i AS r ON r.rule_id = o.rule_id
+					 WHERE o.job_id = %d',
+					$opps_table,
+					$rules_table,
+					$job_id
+				),
+				ARRAY_A
+			);
+			if ( ! is_array( $rows ) || $rows === array() ) {
+				return 0;
+			}
+
+			$stored = array();
+			foreach ( $rows as $row ) {
+				$stored[] = (float) $row['estimated_profit'];
+			}
+			$rows = $this->with_estimated_profit( $rows, (int) $job['transactions_analyzed'], max( 1, (int) $job['window_days'] ) );
+
+			$proposals = $this->wpdb->prefix . 'mbawoo_reports_bundle_proposal';
+			$changed   = 0;
+			foreach ( $rows as $index => $row ) {
+				$profit = (float) $row['estimated_profit'];
+				if ( abs( $profit - $stored[ $index ] ) < 0.005 ) {
+					continue;
+				}
+				$opportunity_id = (int) $row['opportunity_id'];
+				$this->wpdb->update( $opps_table, array( 'estimated_profit' => $profit ), array( 'opportunity_id' => $opportunity_id ), array( '%f' ), array( '%d' ) );
+				// The bundle made from this opportunity carries a copy.
+				$this->wpdb->update( $proposals, array( 'est_profit_lift' => $profit > 0.0 ? $profit : null ), array( 'opportunity_id' => $opportunity_id ), array( '%f' ), array( '%d' ) );
+				++$changed;
+			}
+			return $changed;
+		} catch ( \Throwable $e ) {
+			return 0;
+		}
 	}
 
 	/**
@@ -115,15 +288,18 @@ final class OpportunityPromoter {
 	 *
 	 * Best-effort throughout: any failure is swallowed so the mining run is
 	 * never broken by the review-pipeline seed.
+	 *
+	 * @param int $job_id       The mining job whose bundle opportunities to seed.
+	 * @param int $transactions Orders the job analyzed, for the evidence floor.
 	 */
-	private function seed_bundle_proposals( int $job_id ): void {
+	private function seed_bundle_proposals( int $job_id, int $transactions ): void {
 		try {
 			$opps_table  = $this->wpdb->prefix . 'mbawoo_opportunities';
 			$rules_table = $this->wpdb->prefix . 'mbawoo_rules';
 
 			$rows = $this->wpdb->get_results(
 				$this->wpdb->prepare(
-					"SELECT o.opportunity_id, o.estimated_profit, r.antecedent_json, r.consequent_id
+					"SELECT o.opportunity_id, o.estimated_profit, r.antecedent_json, r.consequent_id, r.support
 					 FROM {$opps_table} AS o
 					 INNER JOIN {$rules_table} AS r ON r.rule_id = o.rule_id
 					 WHERE o.job_id = %d
@@ -144,10 +320,7 @@ final class OpportunityPromoter {
 			);
 
 			$discount_type  = self::resolve_discount_type();
-			$discount_value = (float) get_option( 'mbawoo_bundle_discount_pct', '0' );
-			if ( $discount_value <= 0.0 ) {
-				$discount_value = 10.0;
-			}
+			$discount_value = self::default_discount_value();
 
 			foreach ( $rows as $row ) {
 				$opportunity_id = (int) $row['opportunity_id'];
@@ -171,17 +344,21 @@ final class OpportunityPromoter {
 					continue;
 				}
 
+				$shown = OpportunityRank::shown_profit(
+					(float) $row['estimated_profit'],
+					OpportunityProfit::times_bought_together( (float) $row['support'], $transactions )
+				);
 				$service->create_pending_proposal(
 					$opportunity_id,
 					$product_ids,
-					$this->proposed_name( $product_ids ),
+					self::proposed_name( $product_ids ),
 					$discount_type,
 					$discount_value,
-					// estimated_profit is the per-opportunity profit lift the
-					// promoter persisted (0.0 today on the count-based engines);
-					// pass null when it is zero so the review card reads "no
-					// price data" rather than "$0".
-					( (float) $row['estimated_profit'] ) > 0.0 ? (float) $row['estimated_profit'] : null,
+					// The stored profit per month. Null when there is none, or
+					// when the pair is below the evidence floor
+					// (OpportunityRank), so the bundle shows no figure
+					// instead of one built on too few orders.
+					$shown > 0.0 ? $shown : null,
 					null
 				);
 			}
@@ -196,8 +373,17 @@ final class OpportunityPromoter {
 	 * a percent (mbawoo_bundle_discount_pct), so this is "percent" today; kept
 	 * as a method so a future fixed-amount setting has a single hook point.
 	 */
-	private static function resolve_discount_type(): string {
+	public static function resolve_discount_type(): string {
 		return BundleProposalService::DISCOUNT_PERCENT;
+	}
+
+	/**
+	 * The discount a new bundle starts with: the configured bundle discount
+	 * percent, or 10 when none is set.
+	 */
+	public static function default_discount_value(): float {
+		$value = (float) get_option( 'mbawoo_bundle_discount_pct', '0' );
+		return $value > 0.0 ? $value : 10.0;
 	}
 
 	/**
@@ -207,7 +393,7 @@ final class OpportunityPromoter {
 	 *
 	 * @param int[] $product_ids
 	 */
-	private function proposed_name( array $product_ids ): string {
+	public static function proposed_name( array $product_ids ): string {
 		$labels = array();
 		foreach ( array_slice( $product_ids, 0, 3 ) as $id ) {
 			$product = function_exists( 'wc_get_product' ) ? wc_get_product( $id ) : null;

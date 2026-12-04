@@ -11,10 +11,9 @@
  * WidgetStep.tsx.
  *
  * Onboarding v2 makes this the LAST step (the terminal "done" summary step is
- * retired, mirroring BC #79: the last step finishes onboarding), so the
- * optional "Explore more features" discovery list that used to live on the
- * done step renders here instead of being dropped; none of it gates the
- * Finish control the hub's footer shows on this step.
+ * retired, mirroring BC #79: the last step finishes onboarding). The old
+ * "Explore more features" list is gone: it promoted surfaces that are off
+ * or developer-only now.
  *
  * @package MarketBasketAnalysis
  */
@@ -33,14 +32,30 @@ final class WidgetStep implements StepRenderer {
 	private const DOCS_URL = 'https://www.marketbasketanalysis.com/docs/woocommerce#frequently-bought-together-block';
 
 	public function render( StepRenderContext $context ): void {
-		echo '<p style="font-weight:600;color:#1d2327;margin-top:0;">' . esc_html__( 'Last step: put your recommendations in front of shoppers.', 'marketbasketanalysis' ) . '</p>';
-		echo '<p>' . esc_html__( 'Your bundles and pairings only lift sales once shoppers see them. Add the Frequently Bought Together block to your single-product template so your product pages show recommendations drawn from your own data. Drop the Gutenberg block on the template, or wire the shortcode in classic themes. Recommendations render server-side, no JS bloat.', 'marketbasketanalysis' ) . '</p>';
+		$live = \MarketBasketAnalysis\WooCommerce\Frontend\FbtAutoPlacement::is_enabled();
 
-		printf(
-			'<p><a class="button button-primary" href="%s" target="_blank" rel="noopener">%s</a></p>',
-			esc_url( self::DOCS_URL ),
-			esc_html__( 'Open the setup guide', 'marketbasketanalysis' )
-		);
+		echo '<p style="font-weight:600;color:#1d2327;margin-top:0;">' . esc_html__( 'Last step: put your recommendations in front of shoppers.', 'marketbasketanalysis' ) . '</p>';
+
+		if ( $live ) {
+			echo '<p style="display:inline-block;padding:0.35em 0.6em;background:#e3f0e6;color:#0a6c2c;border-radius:4px;">&#10003; ' . esc_html__( 'Frequently bought together shows on your product pages, below the product details.', 'marketbasketanalysis' ) . '</p>';
+			echo '<p style="color:#646970;font-size:13px;">' . esc_html__( 'A product page shows it once that product has a pair. You can switch it off in Settings, under widget placement.', 'marketbasketanalysis' ) . '</p>';
+		} else {
+			echo '<p>' . esc_html__( 'One click shows "Frequently bought together" on every product page, below the product details. It appears on a product once that product has a pair, and you can switch it off in Settings at any time.', 'marketbasketanalysis' ) . '</p>';
+			$context->helpers->button_form(
+				\MarketBasketAnalysis\WooCommerce\Admin\OnboardingHub::ACTION_PLACE_WIDGET,
+				\MarketBasketAnalysis\WooCommerce\Admin\OnboardingHub::NONCE_PLACE_WIDGET,
+				esc_html__( 'Show on product pages', 'marketbasketanalysis' ),
+				'primary'
+			);
+			// The by-hand route stays for stores that want the widget in a
+			// particular spot of their template.
+			printf(
+				'<p style="margin-top:0.75em;color:#646970;font-size:13px;">%s <a href="%s" target="_blank" rel="noopener">%s</a></p>',
+				esc_html__( 'Prefer to choose the spot yourself? Add the Frequently Bought Together block or shortcode to your product template.', 'marketbasketanalysis' ),
+				esc_url( self::DOCS_URL ),
+				esc_html__( 'Open the setup guide', 'marketbasketanalysis' )
+			);
+		}
 
 		// VALUE LOOP: a sample storefront product page so the merchant can
 		// confirm the block renders. Null when the store has no visible product.
@@ -53,10 +68,6 @@ final class WidgetStep implements StepRenderer {
 			);
 		}
 
-		// Feature-discovery list (moved from the retired done step):
-		// optional, non-blocking.
-		$context->helpers->explore_more_features();
-
-		echo '<p>' . esc_html__( 'This is the last step. Click Finish setup to head to your dashboard.', 'marketbasketanalysis' ) . '</p>';
+		echo '<p>' . esc_html__( 'This is the last step. Finish setup takes you to Home.', 'marketbasketanalysis' ) . '</p>';
 	}
 }

@@ -216,7 +216,6 @@ final class ReportExporter {
 		self::put_row( $buffer, array( 'recommendations_accepted', (string) (int) $r['recommendations_accepted'] ) );
 		self::put_row( $buffer, array( 'orders_influenced', (string) (int) $r['orders_influenced'] ) );
 		self::put_row( $buffer, array( 'attributed_revenue', self::num( (float) $r['attributed_revenue'] ) ) );
-		self::put_row( $buffer, array( 'estimated_monthly_profit', self::num( (float) $r['estimated_monthly_profit'] ) ) );
 		self::put_row( $buffer, array( 'bundles_published', (string) (int) $r['bundles_published'] ) );
 		self::put_row( $buffer, array() );
 		self::put_row( $buffer, array( 'top_bundle_product', 'action', 'orders_influenced', 'attributed_revenue', 'estimated_profit' ) );
@@ -266,7 +265,6 @@ final class ReportExporter {
 		}
 		self::put_row( $buffer, array( 'scoring_mode', (string) $r['scoring_mode'] ) );
 		self::put_row( $buffer, array( 'cost_mode', (string) $r['cost_mode'] ) );
-		self::put_row( $buffer, array( 'total_estimated_profit', self::num( (float) $r['total_estimated_profit'] ) ) );
 		self::put_row( $buffer, array() );
 		self::put_row( $buffer, array( 'rank', 'action', 'product', 'confidence', 'lift', 'estimated_profit' ) );
 		foreach ( (array) $r['rows'] as $row ) {
@@ -437,7 +435,6 @@ final class ReportExporter {
 			. self::metric_card( __( 'Recommendations accepted', 'marketbasketanalysis' ), self::fmt_int( (int) $r['recommendations_accepted'] ) )
 			. self::metric_card( __( 'Orders influenced', 'marketbasketanalysis' ), self::fmt_int( (int) $r['orders_influenced'] ) )
 			. self::metric_card( __( 'Attributed revenue', 'marketbasketanalysis' ), self::fmt_money( (float) $r['attributed_revenue'], $cur ) )
-			. self::metric_card( __( 'Estimated profit lift', 'marketbasketanalysis' ), self::fmt_money( (float) $r['estimated_monthly_profit'], $cur ) )
 			. self::metric_card( __( 'Bundles published', 'marketbasketanalysis' ), self::fmt_int( (int) $r['bundles_published'] ) );
 
 		$rows = array();
@@ -506,7 +503,6 @@ final class ReportExporter {
 			array(
 				array( __( 'Scoring mode', 'marketbasketanalysis' ), (string) $r['scoring_mode'] ),
 				array( __( 'Cost mode', 'marketbasketanalysis' ), (string) $r['cost_mode'] ),
-				array( __( 'Total estimated profit lift', 'marketbasketanalysis' ), self::fmt_money( (float) $r['total_estimated_profit'], $cur ) ),
 			)
 		);
 		$rows    = array();
@@ -527,13 +523,13 @@ final class ReportExporter {
 				__( 'Product', 'marketbasketanalysis' ),
 				__( 'Confidence', 'marketbasketanalysis' ),
 				__( 'Lift', 'marketbasketanalysis' ),
-				__( 'Estimated profit', 'marketbasketanalysis' ),
+				__( 'Estimated profit per month', 'marketbasketanalysis' ),
 			),
 			$rows
 		);
 		$caveat = esc_html__( 'Profit figures use the store gross-margin assumption. Treat them as a directional estimate, not an accounting figure.', 'marketbasketanalysis' );
 		return '<h2>' . esc_html__( 'Scoring assumptions', 'marketbasketanalysis' ) . '</h2>' . $summary
-			. '<h2>' . esc_html__( 'Opportunities by estimated profit lift', 'marketbasketanalysis' ) . '</h2>' . $table
+			. '<h2>' . esc_html__( 'Opportunities by estimated profit per month', 'marketbasketanalysis' ) . '</h2>' . $table
 			. '<p class="note">' . $caveat . '</p>';
 	}
 

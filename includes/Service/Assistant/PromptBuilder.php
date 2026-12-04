@@ -47,7 +47,7 @@ final class PromptBuilder {
 	 *     rank: int,
 	 *     recommended_action: string,
 	 *     opportunity_score: float,
-	 *     est_monthly_revenue_lift: float|null,
+	 *     est_monthly_profit: float|null,
 	 *     antecedent_skus: array<int, string>,
 	 *     consequent_sku: string|null
 	 *   }>,
@@ -229,14 +229,16 @@ final class PromptBuilder {
 				$antecedents = isset( $o['antecedent_skus'] ) && is_array( $o['antecedent_skus'] )
 					? $o['antecedent_skus']
 					: array();
-				$rev         = isset( $o['est_monthly_revenue_lift'] ) && $o['est_monthly_revenue_lift'] !== null
-					? number_format( (float) $o['est_monthly_revenue_lift'], 2, '.', '' )
+				// The figure is estimated PROFIT per month
+				// (Mining\OpportunityProfit), so the prompt names it that.
+				$profit      = isset( $o['est_monthly_profit'] ) && $o['est_monthly_profit'] !== null
+					? number_format( (float) $o['est_monthly_profit'], 2, '.', '' )
 					: 'n/a';
 				$parts[]     = '- id=' . (int) ( $o['id'] ?? 0 )
 					. ' rank=' . (int) ( $o['rank'] ?? 0 )
 					. ' action=' . (string) ( $o['recommended_action'] ?? '' )
 					. ' score=' . number_format( (float) ( $o['opportunity_score'] ?? 0.0 ), 3, '.', '' )
-					. ' revLift=' . $rev
+					. ' profitPerMonth=' . $profit
 					. ' ' . ( $antecedents === array() ? '?' : implode( '+', $antecedents ) )
 					. ' -> ' . ( isset( $o['consequent_sku'] ) && $o['consequent_sku'] !== null ? (string) $o['consequent_sku'] : '?' );
 			}

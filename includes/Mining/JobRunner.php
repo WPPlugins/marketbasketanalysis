@@ -17,6 +17,8 @@ declare(strict_types=1);
 namespace MarketBasketAnalysis\WooCommerce\Mining;
 
 use MarketBasketAnalysis\WooCommerce\Diagnostics\DiagnosticEvents;
+use MarketBasketAnalysis\WooCommerce\FeatureFlags;
+use MarketBasketAnalysis\WooCommerce\Observability\Logger;
 use MarketBasketAnalysis\WooCommerce\Repository\JobRepository;
 use MarketBasketAnalysis\WooCommerce\Repository\OpportunityRepository;
 use MarketBasketAnalysis\WooCommerce\Repository\RuleRepository;
@@ -25,6 +27,12 @@ use MarketBasketAnalysis\WooCommerce\Repository\SubstitutionRepository;
 defined( 'ABSPATH' ) || exit;
 
 final class JobRunner {
+
+	/** The one engine that falls back instead of failing the job. */
+	private const HUI_ENGINE = 'hui';
+
+	/** The default engine a fallback runs. */
+	private const FALLBACK_ENGINE = 'fp_growth';
 
 	/**
 	 * Engine and config transparency: the diagnostic event store. The
@@ -55,12 +63,23 @@ final class JobRunner {
 		private readonly SubstitutionRepository $substitutions,
 		private readonly OrderExtractor $extractor,
 		private readonly EngineFactory $engine_factory,
-		?DiagnosticEvents $diagnostics = null
+		?DiagnosticEvents $diagnostics = null,
+		?AiSuggestions $ai_suggestions = null
 	) {
 		// Default to a live store so existing call sites (JobsPage,
 		// Cli\Commands) keep working unchanged; tests can inject a stub.
-		$this->diagnostics = $diagnostics ?? new DiagnosticEvents( $wpdb );
+		$this->diagnostics    = $diagnostics ?? new DiagnosticEvents( $wpdb );
+		$this->ai_suggestions = $ai_suggestions ?? new AiSuggestions( $wpdb, $rules, null, $this->diagnostics );
 	}
+
+	/**
+	 * The two AI steps (pairings for products with no order evidence, and
+	 * the sense check). Neither can fail a run; see Mining\AiSuggestions.
+	 */
+	private AiSuggestions $ai_suggestions;
+
+	/** The engine name that asks for AI pairing on top of the order-based run. */
+	private const AI_ENGINE = 'ai_catalog';
 
 	/**
 	 * @return array{
@@ -198,6 +217,12 @@ final class JobRunner {
 				// job done with zero rules rather than failed.
 				$metrics = new MiningMetrics( 0, 0, 0, 0 );
 				$this->rules->delete_for_job( $job_id );
+				// A store with no orders yet has no order evidence for any
+				// product, which is exactly when AI suggestions help. This
+				// adds them when AI is set up and does nothing otherwise.
+				if ( $this->ai_suggestions->add_pairs( $job_id, $cfg, self::AI_ENGINE === $requested_engine ) > 0 ) {
+					( new OpportunityPromoter( $this->wpdb, $this->opportunities ) )->promote_for_job( $job_id, 0 );
+				}
 				$elapsed_ms = (int) round( ( microtime( true ) - $started ) * 1000 );
 				$this->jobs->mark_done( $job_id, $metrics, $elapsed_ms );
 				$this->diagnostics->record_event(
@@ -227,20 +252,35 @@ final class JobRunner {
 				);
 			}
 
-			$engine = $this->resolve_engine( $requested_engine );
+			// The revenue-weighted HUI engine falls back to the default
+			// engine rather than failing the job: up front when this store
+			// cannot run it (EngineFactory::runnable() leaves it out), and
+			// below when it throws mid-run. Each fallback is logged. Every
+			// other engine runs as requested, and an unknown one still
+			// fails the job.
+			// An AI pairing run mines the orders with the default engine and
+			// then asks AI only about the products the orders say nothing
+			// about (the AI step below), so its results hold both kinds.
+			$ai_requested = self::AI_ENGINE === $requested_engine;
+			$engine_used  = $ai_requested
+				? self::FALLBACK_ENGINE
+				: self::engine_to_run( $requested_engine, EngineFactory::runnable() );
+			if ( $engine_used !== $requested_engine && ! $ai_requested ) {
+				$this->record_engine_fallback( $job_id, $requested_engine, 'The engine is not available on this store.' );
+			}
+			$engine = $this->engine_factory->make( $engine_used );
 
-			// Engine selection diagnostics. Woo mining is local and the
-			// runner does NOT silently fall back (an engine this build
-			// cannot run throws, landing in job_failed below), so on the
-			// happy path the engine that runs equals the engine requested.
 			$this->diagnostics->record_event(
 				array(
 					'category' => DiagnosticEvents::CATEGORY_MINING,
 					'phase'    => 'mining',
 					'code'     => 'engine_selected',
-					'message'  => sprintf( 'Selected the %s engine.', $this->engine_label( $requested_engine ) ),
+					'message'  => sprintf( 'Selected the %s engine.', $this->engine_label( $engine_used ) ),
 					'job_id'   => $job_id,
-					'detail'   => array( 'engine' => $requested_engine ),
+					'detail'   => array(
+						'engine'           => $engine_used,
+						'engine_requested' => $requested_engine,
+					),
 				)
 			);
 
@@ -249,7 +289,16 @@ final class JobRunner {
 			$this->rules->delete_for_job( $job_id );
 
 			$mine_started = microtime( true );
-			$result       = $engine->mine( $cfg, $transactions );
+			try {
+				$result = $engine->mine( $cfg, $transactions );
+			} catch ( \Throwable $e ) {
+				if ( self::HUI_ENGINE !== $engine_used ) {
+					throw $e;
+				}
+				$engine_used = self::FALLBACK_ENGINE;
+				$this->record_engine_fallback( $job_id, $requested_engine, $e->getMessage() );
+				$result = $this->engine_factory->make( $engine_used )->mine( $cfg, $transactions );
+			}
 			$this->rules->insert_for_job( $job_id, $result->rules );
 			$mine_ms = (int) round( ( microtime( true ) - $mine_started ) * 1000 );
 
@@ -261,13 +310,13 @@ final class JobRunner {
 					'message'     => sprintf(
 						'Mined %d rules with the %s engine.',
 						$result->metrics->rules_emitted,
-						$this->engine_label( $requested_engine )
+						$this->engine_label( $engine_used )
 					),
 					'job_id'      => $job_id,
 					'detail'      => array(
 						'rules_emitted'         => $result->metrics->rules_emitted,
 						'transactions_analyzed' => $result->metrics->transactions_analyzed,
-						'engine_used'           => $requested_engine,
+						'engine_used'           => $engine_used,
 					),
 					'duration_ms' => $mine_ms,
 				)
@@ -299,16 +348,24 @@ final class JobRunner {
 			// "if X is unavailable, what's the closest replacement?".
 			// Runs in the same try so the job is atomic: rules +
 			// substitutes either both persist or both fail.
-			$substitution_builder = new SubstitutionBuilder();
-			$substitution_rows    = $substitution_builder->build( $transactions );
-			$this->substitutions->insert_for_job( $job_id, $substitution_rows );
+			// Off behind SUBSTITUTIONS_ENABLED: no rows are built or
+			// written while the flag is off.
+			$substitution_rows = self::substitution_rows( $transactions );
+			if ( $substitution_rows !== array() ) {
+				$this->substitutions->insert_for_job( $job_id, $substitution_rows );
+			}
+
+			// AI suggestions for the products with no order evidence. Runs
+			// before promotion so they are promoted with the rest. It
+			// catches everything: an AI failure never fails the run.
+			$this->ai_suggestions->add_pairs( $job_id, $cfg, $ai_requested );
 
 			// Promote rules → opportunities so the admin grid has
 			// something to show as soon as the job finishes. Runs
 			// inside the same try so promotion failures fail the
 			// job (rather than landing a half-baked state).
 			$promoter           = new OpportunityPromoter( $this->wpdb, $this->opportunities );
-			$promoted_count     = $promoter->promote_for_job( $job_id );
+			$promoted_count     = $promoter->promote_for_job( $job_id, (int) $result->metrics->transactions_analyzed );
 			$substitution_count = count( $substitution_rows );
 
 			$this->diagnostics->record_event(
@@ -329,6 +386,10 @@ final class JobRunner {
 				)
 			);
 
+			// AI sense check of the top order-based pairs. Stores a verdict
+			// and a reason; hides and re-ranks nothing; never fails the run.
+			$this->ai_suggestions->sense_check( $job_id, (int) $result->metrics->transactions_analyzed );
+
 			$elapsed_ms = (int) round( ( microtime( true ) - $started ) * 1000 );
 			$this->jobs->mark_done( $job_id, $result->metrics, $elapsed_ms );
 
@@ -340,12 +401,12 @@ final class JobRunner {
 					'message'     => sprintf(
 						'Mining run completed in %ds using the %s engine.',
 						(int) round( $elapsed_ms / 1000 ),
-						$this->engine_label( $requested_engine )
+						$this->engine_label( $engine_used )
 					),
 					'job_id'      => $job_id,
 					'detail'      => array(
 						'duration_ms'   => $elapsed_ms,
-						'engine_used'   => $requested_engine,
+						'engine_used'   => $engine_used,
 						'rules_emitted' => $result->metrics->rules_emitted,
 					),
 					'duration_ms' => $elapsed_ms,
@@ -365,6 +426,9 @@ final class JobRunner {
 				'transactions'  => $result->metrics->transactions_analyzed,
 				'runtime_ms'    => $elapsed_ms,
 			);
+
+			// Orders per month for the plan allowance note: orders analyzed
+			// over the window length in months, recorded at every run.
 
 			// Fire the completion hook AFTER persistence + scoring
 			// so listeners (Notifier::on_job_completed) can read the
@@ -443,8 +507,70 @@ final class JobRunner {
 		return count( $seen );
 	}
 
-	private function resolve_engine( string $name ): EngineInterface {
+	/**
+	 * The substitution rows a job persists. Returns at its first line with
+	 * no rows while SUBSTITUTIONS_ENABLED is off, so a mining run does no
+	 * substitution work at all.
+	 *
+	 * @param array<int, int[]> $transactions order_id => product_ids.
+	 * @return array<int, array{product_id:int, substitute_product_id:int, score:float, context_overlap:float, co_occurrence:float, same_category:bool, reason:string}>
+	 */
+	public static function substitution_rows( array $transactions ): array {
+		if ( ! FeatureFlags::substitutions_enabled() ) {
+			return array();
+		}
+		return ( new SubstitutionBuilder() )->build( $transactions );
+	}
 
-		return $this->engine_factory->make( $name );
+	/**
+	 * The engine a job runs: the one requested, except that the HUI engine
+	 * gives way to the default engine when this store cannot run it. Any
+	 * other name is returned as is (an unknown one then fails in the
+	 * factory, as before). Pure.
+	 *
+	 * @param string[] $runnable EngineFactory::runnable().
+	 */
+	public static function engine_to_run( string $requested, array $runnable ): string {
+		if ( self::HUI_ENGINE === $requested && ! in_array( self::HUI_ENGINE, $runnable, true ) ) {
+			return self::FALLBACK_ENGINE;
+		}
+		return $requested;
+	}
+
+	/**
+	 * Log that the requested engine did not run and the default engine ran
+	 * in its place: a WARN diagnostic event (shown on the Diagnostics
+	 * screen) plus the WooCommerce log (WC > Status > Logs).
+	 */
+	private function record_engine_fallback( int $job_id, string $requested, string $reason ): void {
+		$message = sprintf(
+			'The %1$s engine did not run; ran the %2$s engine instead. Reason: %3$s',
+			$this->engine_label( $requested ),
+			$this->engine_label( self::FALLBACK_ENGINE ),
+			$reason
+		);
+		$this->diagnostics->record_event(
+			array(
+				'category' => DiagnosticEvents::CATEGORY_MINING,
+				'phase'    => 'mining',
+				'level'    => DiagnosticEvents::LEVEL_WARN,
+				'code'     => 'engine_fallback',
+				'message'  => $message,
+				'job_id'   => $job_id,
+				'detail'   => array(
+					'engine_requested' => $requested,
+					'engine_used'      => self::FALLBACK_ENGINE,
+				),
+			)
+		);
+		( new Logger() )->warning(
+			'mining.engine_fallback',
+			array(
+				'job_id'           => $job_id,
+				'engine_requested' => $requested,
+				'engine_used'      => self::FALLBACK_ENGINE,
+				'reason'           => $reason,
+			)
+		);
 	}
 }

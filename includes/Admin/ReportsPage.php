@@ -58,11 +58,10 @@ final class ReportsPage {
 	}
 
 	public function register_menu(): void {
-		// Ordering is handled centrally by AdminMenu::relocate_mbawoo_submenu()
-		// at priority 9999; the slug is registered in AdminMenu's grouping
-		// map under "Insights".
+		// Hidden page (no menu row): reached from the Results screen, which
+		// AdminMenu::HIDDEN_PAGES keeps highlighted while this page is open.
 		add_submenu_page(
-			AdminMenu::PARENT,
+			'',
 			__( 'MBA: Reports', 'marketbasketanalysis' ),
 			__( 'MBA: Reports', 'marketbasketanalysis' ),
 			AdminMenu::CAPABILITY,
@@ -282,7 +281,6 @@ final class ReportsPage {
 		$this->stat_card( __( 'Recommendations accepted', 'marketbasketanalysis' ), $this->int( (int) $r['recommendations_accepted'] ), ReportBuilder::METRIC_EXEC_RECOMMENDATIONS_ACCEPTED, (float) (int) $r['recommendations_accepted'] );
 		$this->stat_card( __( 'Orders influenced', 'marketbasketanalysis' ), $this->int( $orders ), ReportBuilder::METRIC_EXEC_ORDERS_INFLUENCED, (float) $orders );
 		$this->stat_card( __( 'Attributed revenue', 'marketbasketanalysis' ), $this->money( (float) $r['attributed_revenue'], $cur ), ReportBuilder::METRIC_EXEC_ATTRIBUTED_REVENUE, (float) $r['attributed_revenue'] );
-		$this->stat_card( __( 'Estimated profit lift', 'marketbasketanalysis' ), $this->money( (float) $r['estimated_monthly_profit'], $cur ), ReportBuilder::METRIC_EXEC_ESTIMATED_PROFIT, (float) $r['estimated_monthly_profit'] );
 		$this->stat_card( __( 'Bundles published', 'marketbasketanalysis' ), $this->int( (int) $r['bundles_published'] ), ReportBuilder::METRIC_EXEC_BUNDLES_PUBLISHED, (float) (int) $r['bundles_published'] );
 		echo '</div>';
 
@@ -358,10 +356,12 @@ final class ReportsPage {
 		echo '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:1em;margin:0 0 1.5em;">';
 		$this->stat_card( __( 'Scoring mode', 'marketbasketanalysis' ), (string) $r['scoring_mode'] );
 		$this->stat_card( __( 'Cost mode', 'marketbasketanalysis' ), (string) $r['cost_mode'] );
-		$this->stat_card( __( 'Total estimated profit lift', 'marketbasketanalysis' ), $this->money( (float) $r['total_estimated_profit'], $cur ), ReportBuilder::METRIC_MARGIN_TOTAL_PROFIT, (float) $r['total_estimated_profit'] );
+		// No summed profit card: adding up every opportunity counts a pair
+		// once per direction and again for each overlapping rule. The rows
+		// below carry the per-opportunity figures.
 		echo '</div>';
 
-		echo '<h2>' . esc_html__( 'Opportunities by estimated profit lift', 'marketbasketanalysis' ) . '</h2>';
+		echo '<h2>' . esc_html__( 'Opportunities by estimated profit per month', 'marketbasketanalysis' ) . '</h2>';
 		$rows = array();
 		foreach ( (array) $r['rows'] as $row ) {
 			$rows[] = array(
@@ -380,7 +380,7 @@ final class ReportsPage {
 				__( 'Product', 'marketbasketanalysis' ),
 				__( 'Confidence', 'marketbasketanalysis' ),
 				__( 'Lift', 'marketbasketanalysis' ),
-				__( 'Estimated profit', 'marketbasketanalysis' ),
+				__( 'Estimated profit per month', 'marketbasketanalysis' ),
 			),
 			$rows,
 			__( 'No active opportunities to score yet. Run a mining job to generate opportunities.', 'marketbasketanalysis' )

@@ -30,7 +30,7 @@ use MarketBasketAnalysis\WooCommerce\Admin\Onboarding\StepRenderContext;
  *     is already in flight, with a "started on its own" explanation),
  *   - the activity cell below: a fixed-height scrolling LIVE ACTIVITY card + a
  *     WHILE YOU WAIT carousel,
- *   - the collapsible "View analysis log" disclosure after a run settles,
+ *   - the collapsible "Show technical details" disclosure after a run settles,
  *   - the low-order soft fork (use AI now vs wait and re-run later) when the
  *     completed-order count is KNOWN and below the threshold, and
  *   - the OPTIONAL AI-key card (the LlmKeyWalkthrough).
@@ -69,13 +69,13 @@ final class RunAnalysisStep implements StepRenderer {
 		// WHAT IS HAPPENING AND WHY: the former welcome pitch, framed as the
 		// self-explanatory opener line.
 		echo '<p style="font-size:1.05em;color:#1d2327;margin-top:0;"><strong>'
-			. esc_html__( 'MarketBasketAnalysis turns your sales data into profit-ranked bundles, storefront recommendations, and a weekly action plan.', 'marketbasketanalysis' )
+			. esc_html__( 'MarketBasketAnalysis finds what your customers buy together, ranks it by profit, sells it as bundles and storefront recommendations, and shows the profit it earns.', 'marketbasketanalysis' )
 			. '</strong></p>';
 
 		if ( $run_in_flight ) {
 			$this->render_in_flight_copy( $context );
 		} elseif ( $run_complete ) {
-			echo '<p>' . esc_html__( 'Your analysis is done. The panel below shows what we found; continue to review your top picks and approve your first bundle.', 'marketbasketanalysis' ) . '</p>';
+			echo '<p>' . esc_html__( 'Your analysis is done. See your opportunities, ranked by profit.', 'marketbasketanalysis' ) . '</p>';
 		} else {
 			$this->render_idle_copy( $context );
 		}
@@ -110,10 +110,11 @@ final class RunAnalysisStep implements StepRenderer {
 					? __( 'Run the analysis again', 'marketbasketanalysis' )
 					: __( 'Run your first analysis', 'marketbasketanalysis' ),
 				'running_label' => __( 'Analyzing your store', 'marketbasketanalysis' ),
-				'done_label'    => __( 'Your analysis is done. Your results are in the next step.', 'marketbasketanalysis' ),
+				'done_label'    => __( 'Your analysis is done. Your opportunities are ready.', 'marketbasketanalysis' ),
 				'jobs_url'      => $context->jobs_url,
 				'autostart'     => $run_in_flight,
 				'run_complete'  => $run_complete && ! $ran_but_none,
+				'no_cost'       => $run_complete && ! $ran_but_none && $context->no_cost,
 				'metrics'       => $metrics,
 			)
 		);
@@ -130,7 +131,7 @@ final class RunAnalysisStep implements StepRenderer {
 		if ( ! $signals->llm_key_configured && ! $run_complete ) {
 			echo '<div style="margin-top:1em;">';
 			echo '<p style="margin:0 0 0.25em;font-weight:600;color:#1d2327;">' . esc_html__( 'Connect your AI key (optional)', 'marketbasketanalysis' ) . '</p>';
-			echo '<p style="margin:0 0 0.5em;color:#3c434a;">' . esc_html__( 'Your own key unlocks AI catalog pairing (bundles for brand-new and cold-start products), AI-written bundle copy, and your weekly action plan. Order-based bundles run without it, and you can add a key any time from Settings.', 'marketbasketanalysis' ) . '</p>';
+			echo '<p style="margin:0 0 0.5em;color:#3c434a;">' . esc_html__( 'Your own key adds AI suggestions for products with no order history yet, and AI-written bundle copy. Order-based pairs need no key, and you can add one any time from Settings.', 'marketbasketanalysis' ) . '</p>';
 			LlmKeyWalkthrough::render(
 				array(
 					'heading'      => __( 'Bring your own AI key in four quick steps', 'marketbasketanalysis' ),
@@ -152,7 +153,7 @@ final class RunAnalysisStep implements StepRenderer {
 
 		echo '<p style="margin-top:0;">';
 		if ( $context->auto_started ) {
-			echo esc_html__( 'Your first analysis started on its own when you installed the plugin, so there is nothing to set up.', 'marketbasketanalysis' ) . ' ';
+			echo esc_html__( 'Your first analysis started on its own when you opened this screen, so there is nothing to set up.', 'marketbasketanalysis' ) . ' ';
 		}
 		if ( $signals->order_count !== null && $signals->order_count > 0 ) {
 			printf(
@@ -203,7 +204,7 @@ final class RunAnalysisStep implements StepRenderer {
 	}
 
 	/**
-	 * The collapsible "View analysis log" disclosure: the run's diagnostic events
+	 * The collapsible "Show technical details" disclosure: the run's diagnostic events
 	 * (orders scanned, pairs evaluated, skips) stay reachable after the live
 	 * progress panel goes away. Renders nothing when the run recorded no events.
 	 *
@@ -214,7 +215,7 @@ final class RunAnalysisStep implements StepRenderer {
 			return;
 		}
 		echo '<details style="margin:0.75em 0;">';
-		echo '<summary style="cursor:pointer;color:#2271b1;font-weight:600;font-size:13px;">' . esc_html__( 'View analysis log', 'marketbasketanalysis' ) . '</summary>';
+		echo '<summary style="cursor:pointer;color:#2271b1;font-size:13px;">' . esc_html__( 'Show technical details', 'marketbasketanalysis' ) . '</summary>';
 		echo '<ul style="list-style:none;margin:0.5em 0 0;padding:0.6em 0.75em;border:1px solid #e3e6f0;border-radius:4px;background:#f6f7f7;max-height:260px;overflow-y:auto;font-size:12px;">';
 		foreach ( $events as $event ) {
 			printf(

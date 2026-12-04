@@ -17,8 +17,11 @@ declare(strict_types=1);
 
 namespace MarketBasketAnalysis\WooCommerce\Admin;
 
+use MarketBasketAnalysis\WooCommerce\Mining\OpportunityPromoter;
+use MarketBasketAnalysis\WooCommerce\Repository\BundleProposalRepository;
 use MarketBasketAnalysis\WooCommerce\Repository\JobRepository;
 use MarketBasketAnalysis\WooCommerce\Repository\OpportunityRepository;
+use MarketBasketAnalysis\WooCommerce\Service\Mining\BundleProposalService;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -26,8 +29,163 @@ final class OpportunitiesPage {
 
 	public const SLUG = 'mbawoo-opportunities';
 
+	/** admin-post action + nonce for the one-click Create bundle link. */
+	public const ACTION_CREATE_BUNDLE = 'mbawoo_opportunity_create_bundle';
+
 	public function register_hooks(): void {
 		add_action( 'admin_menu', array( $this, 'register_menu' ), 63 );
+		add_action( 'admin_post_' . self::ACTION_CREATE_BUNDLE, array( $this, 'handle_create_bundle' ) );
+		add_action( 'admin_post_' . self::ACTION_ROW, array( $this, 'handle_row_action' ) );
+	}
+
+	/** admin-post action + nonce for the per-row Show on product page / Hide links. */
+	public const ACTION_ROW = 'mbawoo_opportunity_row';
+
+	/** The per-row operations handle_row_action() accepts. */
+	private const ROW_OPERATIONS = array( 'pin', 'unpin', 'hide' );
+
+	/**
+	 * Nonce-protected link for one per-row operation: `pin` (show first on
+	 * the product page), `unpin`, or `hide`.
+	 */
+	public static function row_action_url( int $opportunity_id, string $operation ): string {
+		return wp_nonce_url(
+			add_query_arg(
+				array(
+					'action'         => self::ACTION_ROW,
+					'opportunity_id' => $opportunity_id,
+					'operation'      => $operation,
+				),
+				admin_url( 'admin-post.php' )
+			),
+			self::ACTION_ROW
+		);
+	}
+
+	/**
+	 * Per-row action. Show on product page pins the pairing so the
+	 * Frequently bought together widget lists it first; Hide removes it
+	 * from the list and from the storefront (Reactivate brings it back).
+	 */
+	public function handle_row_action(): void {
+		if ( ! current_user_can( AdminMenu::CAPABILITY ) ) {
+			wp_die( esc_html__( 'You do not have permission to update opportunities.', 'marketbasketanalysis' ) );
+		}
+		check_admin_referer( self::ACTION_ROW );
+
+		global $wpdb;
+		$opportunity_id = isset( $_GET['opportunity_id'] ) ? absint( wp_unslash( $_GET['opportunity_id'] ) ) : 0;
+		$operation      = isset( $_GET['operation'] ) ? sanitize_key( (string) wp_unslash( $_GET['operation'] ) ) : '';
+		$done           = '';
+		if ( $opportunity_id > 0 && in_array( $operation, self::ROW_OPERATIONS, true ) ) {
+			$repository = new OpportunityRepository( $wpdb );
+			if ( 'hide' === $operation ) {
+				// The list shows a pair once, so Hide hides every stored
+				// direction of it; otherwise the other direction would take
+				// its place.
+				$repository->bulk_set_dismissed( $repository->with_other_directions( array( $opportunity_id ) ), true );
+			} else {
+				$repository->set_pinned( $opportunity_id, 'pin' === $operation );
+			}
+			$done = $operation;
+		}
+
+		wp_safe_redirect(
+			add_query_arg(
+				array(
+					'page' => self::SLUG,
+					'done' => $done,
+				),
+				admin_url( 'admin.php' )
+			)
+		);
+		exit;
+	}
+
+	/** The notice for a finished per-row action, or '' when there is none. */
+	private function row_action_notice(): string {
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only notice display; no state change.
+		$done = isset( $_GET['done'] ) ? sanitize_key( (string) wp_unslash( $_GET['done'] ) ) : '';
+		switch ( $done ) {
+			case 'pin':
+				return __( 'Done. The Frequently bought together widget lists this pairing first on the product page.', 'marketbasketanalysis' );
+			case 'unpin':
+				return __( 'Done. This pairing is back in its ranked position.', 'marketbasketanalysis' );
+			case 'hide':
+				return __( 'Hidden. It no longer shows here or on your storefront.', 'marketbasketanalysis' );
+			default:
+				return '';
+		}
+	}
+
+	/**
+	 * Nonce-protected link that turns one opportunity into a bundle awaiting
+	 * approval on the Bundles screen. Used by the Opportunities rows and the
+	 * Home screen.
+	 */
+	public static function create_bundle_url( int $opportunity_id ): string {
+		return wp_nonce_url(
+			add_query_arg(
+				array(
+					'action'         => self::ACTION_CREATE_BUNDLE,
+					'opportunity_id' => $opportunity_id,
+				),
+				admin_url( 'admin-post.php' )
+			),
+			self::ACTION_CREATE_BUNDLE
+		);
+	}
+
+	/**
+	 * Create bundle: add the opportunity's products to the Bundles screen as
+	 * a bundle awaiting approval (nothing goes live and no discount exists
+	 * until the merchant approves it there), then open that screen.
+	 * Idempotent per opportunity.
+	 */
+	public function handle_create_bundle(): void {
+		if ( ! current_user_can( AdminMenu::CAPABILITY ) ) {
+			wp_die( esc_html__( 'You do not have permission to update opportunities.', 'marketbasketanalysis' ) );
+		}
+		check_admin_referer( self::ACTION_CREATE_BUNDLE );
+
+		global $wpdb;
+		$opportunity_id = isset( $_GET['opportunity_id'] ) ? absint( wp_unslash( $_GET['opportunity_id'] ) ) : 0;
+		$repository     = new OpportunityRepository( $wpdb );
+		$row            = $opportunity_id > 0 ? $repository->find_with_rule( $opportunity_id ) : null;
+		$product_ids    = $row !== null ? OpportunityRepository::product_ids( $row ) : array();
+
+		$flash = 'create_failed';
+		if ( count( $product_ids ) >= 2 ) {
+			// A pair below the evidence floor carries no profit figure onto
+			// its bundle. The count comes from the row's own job.
+			$profit  = ProfitFigure::shown_profit(
+				$row,
+				OpportunityRepository::times_bought_together( $row, $repository->job_transactions( (int) ( $row['job_id'] ?? 0 ) ) )
+			);
+			$created = ( new BundleProposalService( new BundleProposalRepository( $wpdb ), $repository ) )->create_pending_proposal(
+				$opportunity_id,
+				$product_ids,
+				OpportunityPromoter::proposed_name( $product_ids ),
+				OpportunityPromoter::resolve_discount_type(),
+				OpportunityPromoter::default_discount_value(),
+				$profit > 0.0 ? $profit : null,
+				null
+			);
+			if ( $created !== null ) {
+				$flash = 'created';
+			}
+		}
+
+		wp_safe_redirect(
+			add_query_arg(
+				array(
+					'page'  => BundleProposalsPage::SLUG,
+					'flash' => $flash,
+				),
+				admin_url( 'admin.php' )
+			)
+		);
+		exit;
 	}
 
 	public function register_menu(): void {
@@ -58,22 +216,36 @@ final class OpportunitiesPage {
 		// canonical WP_List_Table flow: the table declares the actions
 		// (get_bulk_actions), the page handles the POST.
 		$notice = $this->process_bulk_action( $table, $repository );
+		if ( $notice === '' ) {
+			$notice = $this->row_action_notice();
+		}
 
 		$table->prepare_items();
 
 		echo '<div class="wrap" style="' . esc_attr( AdminLayout::wrap_style() ) . '">';
-		echo '<h1>' . esc_html__( 'MarketBasketAnalysis: Opportunities', 'marketbasketanalysis' ) . '</h1>';
-		echo '<p>' . esc_html__( 'Ranked bundle and cross-sell opportunities from your most-recent mining job.', 'marketbasketanalysis' ) . ' ';
+		echo '<h1>' . esc_html__( 'MBA: Opportunities', 'marketbasketanalysis' ) . '</h1>';
+		// One short line. What a figure means, and why a row has none, is
+		// said once: in the notice below, or in the row's Details.
+		echo '<p>' . esc_html__( 'What your customers buy together, ranked by estimated profit per month.', 'marketbasketanalysis' ) . ' ';
 		echo wp_kses( Help::link( Help::CAMPAIGN_OPPORTUNITIES, __( 'Reading your opportunities', 'marketbasketanalysis' ) ), Kses::allowed() );
 		echo '</p>';
-		echo '<p>' . esc_html__( 'Check the rows you want, then pick Bundle selected to feature those pairs in your FBT and Bundle widgets, or Dismiss selected to suppress them from the storefront.', 'marketbasketanalysis' ) . ' ';
-		echo wp_kses( Help::link( Help::CAMPAIGN_BULK_ACTIONS, __( 'About bulk actions', 'marketbasketanalysis' ) ), Kses::allowed() );
-		echo '</p>';
 
+		// At most ONE notice above the list. The result of an action the
+		// merchant just took comes first; otherwise the one thing about
+		// the list that most needs saying (Admin\OpportunityNotice).
 		if ( $notice !== '' ) {
 			printf(
 				'<div class="notice notice-success is-dismissible"><p>%s</p></div>',
 				esc_html( $notice )
+			);
+		} else {
+			OpportunityNotice::render(
+				OpportunityNotice::pick(
+					( new JobRepository( $wpdb ) )->latest_run_failed(),
+					$repository->summary(),
+					OpportunitiesListTable::profit_is_preview_only()
+				),
+				admin_url( 'admin.php?page=' . JobsPage::SLUG )
 			);
 		}
 
@@ -163,12 +335,13 @@ final class OpportunitiesPage {
 					$count
 				);
 			case 'dismiss':
-				$count = $repository->bulk_set_dismissed( $ids, true );
+				$count = count( $ids );
+				$repository->bulk_set_dismissed( $repository->with_other_directions( $ids ), true );
 				return sprintf(
 					/* translators: %d: number of opportunities dismissed */
 					_n(
-						'%d opportunity dismissed.',
-						'%d opportunities dismissed.',
+						'%d opportunity hidden.',
+						'%d opportunities hidden.',
 						$count,
 						'marketbasketanalysis'
 					),

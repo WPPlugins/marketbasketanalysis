@@ -11,6 +11,8 @@ declare(strict_types=1);
 
 namespace MarketBasketAnalysis\WooCommerce\Repository;
 
+use MarketBasketAnalysis\WooCommerce\Mining\PairSource;
+
 defined( 'ABSPATH' ) || exit;
 
 final class RuleRepository {
@@ -31,6 +33,8 @@ final class RuleRepository {
 	 *     confidence: float,
 	 *     lift: float,
 	 *     revenue_score?: float,
+	 *     source?: string,
+	 *     ai_reason?: string,
 	 * }> $rules
 	 */
 	public function insert_for_job( int $job_id, array $rules ): int {
@@ -55,7 +59,12 @@ final class RuleRepository {
 				// the column (backfilled by Activator::maybe_upgrade).
 				$antecedent_single_id = count( $antecedent ) === 1 ? (int) $antecedent[0] : 0;
 
-				$placeholders[] = '(%d, %s, %d, %d, %f, %f, %f, %f)';
+				// `source` says where the pair comes from (Mining\PairSource):
+				// orders unless the engine marks it as an AI suggestion, which
+				// also carries the one-sentence reason.
+				$source = PairSource::AI === (string) ( $rule['source'] ?? PairSource::ORDERS ) ? PairSource::AI : PairSource::ORDERS;
+
+				$placeholders[] = '(%d, %s, %d, %d, %f, %f, %f, %f, %s, %s)';
 				array_push(
 					$values,
 					$job_id,
@@ -68,12 +77,14 @@ final class RuleRepository {
 					// revenue_score is HUI-specific; other engines
 					// leave it at 0.0. The schema default also covers
 					// rows that pre-date the column being added.
-					(float) ( $rule['revenue_score'] ?? 0.0 )
+					(float) ( $rule['revenue_score'] ?? 0.0 ),
+					$source,
+					(string) ( $rule['ai_reason'] ?? '' )
 				);
 			}
 
 			$sql = 'INSERT INTO %i
-				(job_id, antecedent_json, antecedent_single_id, consequent_id, support, confidence, lift, revenue_score)
+				(job_id, antecedent_json, antecedent_single_id, consequent_id, support, confidence, lift, revenue_score, source, ai_reason)
 				VALUES ' . implode( ', ', $placeholders );
 
 			$result = $this->wpdb->query(

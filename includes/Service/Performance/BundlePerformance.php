@@ -26,20 +26,27 @@ use MarketBasketAnalysis\WooCommerce\Service\Reporting\ReportBuilder;
  *
  *   - orders          : mbawoo_reports_attributed_order rows credited to the
  *                       bundle's opportunity in the window.
- *   - units           : units of the bundle's products sold in the window,
- *                       summed from wp_wc_order_product_lookup.
+ *   - units           : units of the bundle's products inside the orders
+ *                       attributed to the bundle in the window
+ *                       (wp_wc_order_product_lookup joined to the
+ *                       attributed-order table). Zero whenever orders is.
  *   - revenue         : sum of attributed-order revenue in the window
  *                       (store currency units, not cents).
  *   - last_sold       : newest attributed-order created_at for the bundle.
- *   - estimated_profit: attributed revenue times a profit ratio, preferring
- *                       the proposal's scored profit/revenue lift, falling
- *                       back to the catalog margin proxy
- *                       (Cost\CostResolver + the bundle's prices), then a
- *                       default margin.
+ *   - estimated_profit: attributed revenue times a margin. When every
+ *                       product in the bundle has a cost on file
+ *                       (Cost\CostResolver: WooCommerce Cost of Goods Sold,
+ *                       then the configured cost meta key) the margin is
+ *                       real (price less cost) and profit_basis is "cost".
+ *                       Otherwise it falls back to the proposal's scored
+ *                       profit/revenue lift, a partial cost margin, then a
+ *                       default margin, and profit_basis is "estimate" so
+ *                       the screens label the figure as an estimate.
  *   - attach_rate     : attributed bundle orders / completed store orders
  *                       that contained the bundle's anchor product (the
  *                       share of anchor sales that pulled the whole bundle).
- *   - conversion_proxy: attributed orders / bundle units sold (a grounded
+ *   - conversion_proxy: attributed orders / every unit of the bundle's
+ *                       products the store sold in the window (a grounded
  *                       stand-in for true impression-level conversion, which
  *                       the plugin does not log per bundle).
  *   - trend_percent   : current-window revenue vs the immediately prior
@@ -72,7 +79,17 @@ final class BundlePerformance {
 	 * the proposal's scored lift nor the catalog cost data yields a usable
 	 * ratio. Mirrors the BigCommerce DEFAULT_MARGIN_PERCENT of 40%.
 	 */
-	private const DEFAULT_MARGIN_FRACTION = 0.40;
+	public const DEFAULT_MARGIN_FRACTION = 0.40;
+
+	/**
+	 * How a bundle's profit figure was reached. BASIS_COST: every product in
+	 * the bundle has a cost on file (WooCommerce Cost of Goods Sold, or the
+	 * configured cost meta key), so the figure is attributed revenue less
+	 * cost. BASIS_ESTIMATE: at least one product has no cost, so the figure
+	 * rests on an assumed margin and the screens label it an estimate.
+	 */
+	public const BASIS_COST     = 'cost';
+	public const BASIS_ESTIMATE = 'estimate';
 
 	/** The completed order statuses that count toward the attach denominator. */
 	private const COMPLETED_STATUSES = array( 'completed', 'processing', 'on-hold' );
@@ -147,6 +164,7 @@ final class BundlePerformance {
 	 *     bundles_live:int,
 	 *     total_revenue:float,
 	 *     total_profit:float,
+	 *     profit_is_estimate:bool,
 	 *     average_attach_rate:?float,
 	 *     top_performer: array{opportunity_id:int, name:string, revenue:float}|null
 	 *   },
@@ -160,6 +178,7 @@ final class BundlePerformance {
 	 *     units:int,
 	 *     revenue:float,
 	 *     estimated_profit:float,
+	 *     profit_basis:string,
 	 *     last_sold:?string,
 	 *     attach_rate:?float,
 	 *     conversion_proxy:?float,
@@ -184,6 +203,7 @@ final class BundlePerformance {
 					'bundles_live'        => 0,
 					'total_revenue'       => 0.0,
 					'total_profit'        => 0.0,
+					'profit_is_estimate'  => false,
 					'average_attach_rate' => null,
 					'top_performer'       => null,
 				),
@@ -268,7 +288,7 @@ final class BundlePerformance {
 	 * @param array{proposal_id:int, opportunity_id:int, name:string, description?:string, product_ids:int[], status:string, est_profit_lift:?float, est_revenue_lift:?float} $bundle
 	 * @param array{since:string, until:string, days:int}                                                                                              $window
 	 * @param array{since:string, until:string, days:int}                                                                                              $prior
-	 * @return array{proposal_id:int, opportunity_id:int, name:string, product_ids:int[], status:string, orders:int, units:int, revenue:float, estimated_profit:float, last_sold:?string, attach_rate:?float, conversion_proxy:?float, trend_percent:?float}
+	 * @return array{proposal_id:int, opportunity_id:int, name:string, product_ids:int[], status:string, orders:int, units:int, revenue:float, estimated_profit:float, profit_basis:string, last_sold:?string, attach_rate:?float, conversion_proxy:?float, trend_percent:?float}
 	 */
 	private function compute_row( array $bundle, array $window, array $prior, int $store_order_count ): array {
 		$opportunity_id = $bundle['opportunity_id'];
@@ -287,12 +307,22 @@ final class BundlePerformance {
 		$revenue       = isset( $current[ $opportunity_id ] ) ? (float) $current[ $opportunity_id ]['revenue'] : 0.0;
 		$prior_revenue = isset( $prior_perf[ $opportunity_id ] ) ? (float) $prior_perf[ $opportunity_id ]['revenue'] : 0.0;
 
-		$units      = $this->units_sold( $bundle['product_ids'], $window['since'], $window['until'] );
-		$anchor_ord = $this->anchor_order_count( $bundle['product_ids'], $window['since'], $window['until'] );
+		// Two unit counts, kept apart on purpose. `units` is what the
+		// Results table shows: units of the bundle's products inside the
+		// orders attributed to it, so it can never be above zero while
+		// Orders is zero. `store_units` is every unit of those products the
+		// store sold in the window, attributed or not; it is only the
+		// denominator of the conversion proxy below.
+		$units       = $orders > 0
+			? $this->attributed_units( $opportunity_id, $bundle['product_ids'], $window['since'], $window['until'] )
+			: 0;
+		$store_units = $this->units_sold( $bundle['product_ids'], $window['since'], $window['until'] );
+		$anchor_ord  = $this->anchor_order_count( $bundle['product_ids'], $window['since'], $window['until'] );
 
-		// Estimated profit: attributed revenue times the resolved ratio.
-		$profit_ratio     = $this->resolve_profit_ratio( $bundle );
-		$estimated_profit = $revenue * $profit_ratio;
+		// Profit: attributed revenue times the resolved margin. The basis
+		// says whether that margin comes from real cost or an assumption.
+		$resolved         = $this->resolve_profit_ratio( $bundle );
+		$estimated_profit = $revenue * $resolved['ratio'];
 
 		// Attach rate: bundle orders / store orders that contained the
 		// anchor. Prefer the per-anchor count; fall back to the store-wide
@@ -301,9 +331,9 @@ final class BundlePerformance {
 		$denominator = $anchor_ord > 0 ? $anchor_ord : $store_order_count;
 		$attach_rate = $denominator > 0 ? min( 1.0, $orders / $denominator ) : null;
 
-		// Conversion proxy: attributed orders / units sold. Null when no
-		// units sold (avoids a divide-by-zero that would read as 0%).
-		$conversion_proxy = $units > 0 ? min( 1.0, $orders / $units ) : null;
+		// Conversion proxy: attributed orders / store-wide units sold. Null
+		// when no units sold (avoids a divide-by-zero that would read as 0%).
+		$conversion_proxy = $store_units > 0 ? min( 1.0, $orders / $store_units ) : null;
 
 		// Trend vs prior period. Null when the prior window had no revenue to
 		// compare against (a brand-new bundle has no baseline).
@@ -321,6 +351,7 @@ final class BundlePerformance {
 			'units'            => $units,
 			'revenue'          => $revenue,
 			'estimated_profit' => $estimated_profit,
+			'profit_basis'     => $resolved['basis'],
 			'last_sold'        => $this->last_sold( $opportunity_id ),
 			'attach_rate'      => $attach_rate,
 			'conversion_proxy' => $conversion_proxy,
@@ -329,19 +360,31 @@ final class BundlePerformance {
 	}
 
 	/**
-	 * Resolve the profit-to-revenue ratio for a bundle, clamped to [0, 1].
+	 * Resolve the profit-to-revenue ratio for a bundle, clamped to [0, 1],
+	 * and say what it rests on.
 	 *
-	 * Preference order, mirroring the BC resolveProfitRatio:
-	 *   1. The proposal's scored profit/revenue lift ratio (margin-aware,
-	 *      the WC analog of the BC opportunity's estMonthly*Lift fields).
-	 *   2. The catalog margin proxy: the bundle's blended
-	 *      (price - cost) / price across products with a resolvable cost
-	 *      (Cost\CostResolver), when cost lookup is enabled and yields data.
-	 *   3. The default margin fraction.
+	 * Preference order:
+	 *   1. Real cost: every product in the bundle has a cost on file
+	 *      (Cost\CostResolver: WooCommerce Cost of Goods Sold, then the
+	 *      configured cost meta key). The ratio is the bundle's blended
+	 *      (price - cost) / price. Basis: cost.
+	 *   2. The proposal's scored profit/revenue lift ratio. Basis: estimate.
+	 *   3. The blended margin of the products that do have a cost, when
+	 *      only some do. Basis: estimate.
+	 *   4. The default margin fraction. Basis: estimate.
 	 *
 	 * @param array{est_profit_lift:?float, est_revenue_lift:?float, product_ids:int[]} $bundle
+	 * @return array{ratio:float, basis:string}
 	 */
-	private function resolve_profit_ratio( array $bundle ): float {
+	private function resolve_profit_ratio( array $bundle ): array {
+		$catalog = $this->catalog_margin( $bundle['product_ids'] );
+		if ( $catalog !== null && $catalog['complete'] ) {
+			return array(
+				'ratio' => $this->clamp_fraction( $catalog['fraction'] ),
+				'basis' => self::BASIS_COST,
+			);
+		}
+
 		$revenue_lift = $bundle['est_revenue_lift'];
 		$profit_lift  = $bundle['est_profit_lift'];
 		if (
@@ -352,28 +395,31 @@ final class BundlePerformance {
 			&& $revenue_lift > 0.0
 			&& $profit_lift > 0.0
 		) {
-			return $this->clamp_fraction( $profit_lift / $revenue_lift );
+			return array(
+				'ratio' => $this->clamp_fraction( $profit_lift / $revenue_lift ),
+				'basis' => self::BASIS_ESTIMATE,
+			);
 		}
 
-		$catalog = $this->catalog_margin_fraction( $bundle['product_ids'] );
-		if ( $catalog !== null ) {
-			return $this->clamp_fraction( $catalog );
-		}
-
-		return self::DEFAULT_MARGIN_FRACTION;
+		return array(
+			'ratio' => $catalog !== null ? $this->clamp_fraction( $catalog['fraction'] ) : self::DEFAULT_MARGIN_FRACTION,
+			'basis' => self::BASIS_ESTIMATE,
+		);
 	}
 
 	/**
 	 * The bundle's blended margin fraction from the catalog cost data, or
-	 * null when cost lookup is disabled / yields nothing usable. Uses the
-	 * existing Cost\CostResolver (_wc_cog_cost etc.) for cost and
-	 * wc_get_product for price; products without a resolvable cost are
-	 * skipped, and the fraction is the weighted (sum margin / sum price)
-	 * across the priced products.
+	 * null when no cost source is available or none of the products has a
+	 * usable cost and price. Cost comes from Cost\CostResolver and price
+	 * from wc_get_product; the fraction is the weighted
+	 * (sum margin / sum price) across the products that have both.
+	 * `complete` is true only when every product in the bundle counted, so
+	 * the caller can tell a figure built on real cost from a partial one.
 	 *
 	 * @param int[] $product_ids
+	 * @return array{fraction:float, complete:bool}|null
 	 */
-	private function catalog_margin_fraction( array $product_ids ): ?float {
+	private function catalog_margin( array $product_ids ): ?array {
 		$ids = array();
 		foreach ( $product_ids as $id ) {
 			$int = (int) $id;
@@ -393,6 +439,7 @@ final class BundlePerformance {
 
 		$sum_price  = 0.0;
 		$sum_margin = 0.0;
+		$counted    = 0;
 		foreach ( $ids as $id ) {
 			if ( ! isset( $costs[ $id ] ) ) {
 				continue;
@@ -404,18 +451,56 @@ final class BundlePerformance {
 			}
 			$sum_price  += $price;
 			$sum_margin += ( $price - $cost );
+			++$counted;
 		}
 
 		if ( $sum_price <= 0.0 ) {
 			return null;
 		}
-		return $sum_margin / $sum_price;
+		return array(
+			'fraction' => $sum_margin / $sum_price,
+			'complete' => $counted === count( $ids ),
+		);
 	}
 
 	/**
-	 * Units of the bundle's products sold in [since, until), from the
-	 * WooCommerce analytics lookup table. Returns 0 when the bundle has no
-	 * products or the lookup table is absent.
+	 * Units of the bundle's products inside the orders attributed to the
+	 * bundle's opportunity in [since, until): the WooCommerce analytics
+	 * lookup table joined to the attributed-order table on the order id.
+	 * This is the Units column on Results. Returns 0 when the bundle has no
+	 * products or opportunity, or either table is absent.
+	 *
+	 * @param int[] $product_ids
+	 */
+	private function attributed_units( int $opportunity_id, array $product_ids, string $since, string $until ): int {
+		$ids = $this->positive_ids( $product_ids );
+		if ( $ids === array() || $opportunity_id <= 0 ) {
+			return 0;
+		}
+		$lookup     = $this->wpdb->prefix . 'wc_order_product_lookup';
+		$attributed = $this->wpdb->prefix . 'mbawoo_reports_attributed_order';
+		if ( ! $this->table_exists( $lookup ) || ! $this->table_exists( $attributed ) ) {
+			return 0;
+		}
+
+		$placeholders = implode( ', ', array_fill( 0, count( $ids ), '%d' ) );
+		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table names from trusted $wpdb->prefix; ids + dates bound below.
+		$sql  = "SELECT COALESCE( SUM( l.product_qty ), 0 )
+				FROM {$lookup} l
+				INNER JOIN {$attributed} a ON a.order_id = l.order_id
+				WHERE a.opportunity_id = %d
+				  AND a.created_at >= %s AND a.created_at < %s
+				  AND l.product_id IN ({$placeholders})";
+		$args = array_merge( array( $opportunity_id, $since, $until ), $ids );
+
+		return (int) $this->wpdb->get_var( $this->wpdb->prepare( $sql, $args ) );
+	}
+
+	/**
+	 * Every unit of the bundle's products the store sold in [since, until),
+	 * attributed or not, from the WooCommerce analytics lookup table. Only
+	 * the conversion proxy's denominator; never shown as the bundle's units.
+	 * Returns 0 when the bundle has no products or the lookup table is absent.
 	 *
 	 * @param int[] $product_ids
 	 */
@@ -530,8 +615,8 @@ final class BundlePerformance {
 	/**
 	 * Roll the per-bundle rows into the dashboard summary.
 	 *
-	 * @param array<int, array{opportunity_id:int, name:string, revenue:float, estimated_profit:float, attach_rate:?float}> $rows
-	 * @return array{bundles_live:int, total_revenue:float, total_profit:float, average_attach_rate:?float, top_performer: array{opportunity_id:int, name:string, revenue:float}|null}
+	 * @param array<int, array{opportunity_id:int, name:string, revenue:float, estimated_profit:float, profit_basis:string, attach_rate:?float}> $rows
+	 * @return array{bundles_live:int, total_revenue:float, total_profit:float, profit_is_estimate:bool, average_attach_rate:?float, top_performer: array{opportunity_id:int, name:string, revenue:float}|null}
 	 */
 	private function build_summary( array $rows ): array {
 		$total_revenue = 0.0;
@@ -540,9 +625,16 @@ final class BundlePerformance {
 		$attach_count  = 0;
 		$top_performer = null;
 
+		$profit_is_estimate = false;
+
 		foreach ( $rows as $row ) {
 			$total_revenue += (float) $row['revenue'];
 			$total_profit  += (float) $row['estimated_profit'];
+			// A bundle that earned nothing adds nothing to the total, so
+			// only a bundle with revenue can make the total an estimate.
+			if ( (float) $row['revenue'] > 0.0 && $row['profit_basis'] !== self::BASIS_COST ) {
+				$profit_is_estimate = true;
+			}
 			if ( $row['attach_rate'] !== null ) {
 				$attach_sum += (float) $row['attach_rate'];
 				++$attach_count;
@@ -566,6 +658,7 @@ final class BundlePerformance {
 			'bundles_live'        => count( $rows ),
 			'total_revenue'       => $total_revenue,
 			'total_profit'        => $total_profit,
+			'profit_is_estimate'  => $profit_is_estimate,
 			'average_attach_rate' => $attach_count > 0 ? $attach_sum / $attach_count : null,
 			'top_performer'       => $top_performer,
 		);

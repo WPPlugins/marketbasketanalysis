@@ -167,17 +167,21 @@ final class AcpController {
 		// Rest\RestApi::get_recommendations so the ACP wrapper and the
 		// native endpoint stay single-sourced on the same ranking. The
 		// table name comes from $wpdb->prefix (trusted), not request
-		// input; values are bound via prepare().
+		// input; values are bound via prepare(). A pair suggested by AI is
+		// served only once the merchant sets it live (pinned).
 		$rows = $wpdb->get_results(
 			$wpdb->prepare(
 				"SELECT consequent_id, confidence, lift
 				 FROM {$rules_table}
 				 WHERE job_id = %d
 				   AND antecedent_single_id = %d
+				   AND ( source <> %s OR rule_id IN ( SELECT rule_id FROM %i WHERE override_pinned = 1 AND override_dismissed = 0 ) )
 				 ORDER BY confidence DESC, lift DESC
 				 LIMIT %d",
 				$latest_job_id,
 				$product_id,
+				\MarketBasketAnalysis\WooCommerce\Mining\PairSource::AI,
+				$wpdb->prefix . 'mbawoo_opportunities',
 				$limit
 			),
 			ARRAY_A

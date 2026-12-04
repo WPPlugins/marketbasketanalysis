@@ -12,7 +12,14 @@
  * AiCatalogPairsEngine since the cross-platform unification.
  *
  * Bring-your-own-key: the merchant pays their AI provider directly and
- * the plugin adds no cost of its own.
+ * the plugin adds no cost of its own. (Plus stores with managed AI switched
+ * on go through Mining\AiSuggestions and Ai\ManagedAiClient instead.)
+ *
+ * NO MADE-UP STATISTICS. A pair this engine returns is an AI suggestion,
+ * not an observation, so its rule row says so: source `ai`, support 0 and
+ * lift 0 (no order ever held the pair), the model's own confidence, and
+ * the one-sentence reason. Earlier versions derived a support and a lift
+ * from the confidence so the rows looked like order data; that is gone.
  *
  * @package MarketBasketAnalysis
  */
@@ -77,7 +84,7 @@ final class AiCatalogEngine implements EngineInterface {
 		if ( ! $this->llm->is_configured() ) {
 			throw new \RuntimeException(
 				'AI catalog engine: no API key configured. Set your Anthropic or OpenAI key '
-				. 'in MBA Settings > AI Catalog Pairing.'
+				. 'in MBA Settings > AI.'
 			);
 		}
 
@@ -96,22 +103,79 @@ final class AiCatalogEngine implements EngineInterface {
 			}
 		);
 
-		$response_text = $this->llm->send_prompt(
-			$this->build_user_prompt( $catalog, $cfg ),
-			$this->system_prompt()
-		);
-
-		$parsed = $this->parse_response( $response_text );
-
-		$rules = $this->build_rules( $catalog, $cfg, $parsed );
+		$parsed = $this->request_pairs( $catalog, $cfg );
+		$rules  = $this->build_rules( $catalog, $cfg, $parsed );
 
 		return new EngineRuleResult(
 			$rules,
 			new MiningMetrics(
-				0, // transactions_analyzed — N/A for catalog-only mining
+				0, // transactions_analyzed: none, this engine reads no orders.
 				count( $catalog ),
 				count( $parsed ),
 				count( $rules )
+			)
+		);
+	}
+
+	/**
+	 * Ask the merchant's own provider for pairings and return them as
+	 * suggestions (no rule rows). With $target_ids, only pairs that touch
+	 * one of those products are returned, the target first.
+	 *
+	 * @param int[] $target_ids Products that need a pairing; empty for the whole catalog slice.
+	 * @return list<array{a_id: int, b_id: int, confidence: float, reason: string}>
+	 *
+	 * @throws \RuntimeException When no key is configured or the provider call fails.
+	 */
+	public function suggest( MiningConfig $cfg, array $target_ids = array() ): array {
+		if ( ! $this->llm->is_configured() ) {
+			throw new \RuntimeException( 'AI catalog engine: no API key configured.' );
+		}
+		$catalog = $this->build_catalog_slice();
+		if ( $catalog === array() ) {
+			return array();
+		}
+		$this->llm->set_retry_notifier(
+			function ( array $info ) use ( $cfg ): void {
+				$this->record_rate_limited( $cfg->job_id(), $info );
+			}
+		);
+
+		$valid = array();
+		foreach ( $catalog as $p ) {
+			$valid[ $p['id'] ] = true;
+		}
+		$targets = array_fill_keys( array_map( 'intval', $target_ids ), true );
+
+		$out = array();
+		foreach ( $this->request_pairs( $catalog, $cfg ) as $pair ) {
+			if ( ! isset( $valid[ $pair['a_id'] ], $valid[ $pair['b_id'] ] ) || $pair['confidence'] <= 0.0 ) {
+				continue;
+			}
+			if ( $targets !== array() ) {
+				if ( ! isset( $targets[ $pair['a_id'] ] ) && ! isset( $targets[ $pair['b_id'] ] ) ) {
+					continue;
+				}
+				if ( ! isset( $targets[ $pair['a_id'] ] ) ) {
+					list( $pair['a_id'], $pair['b_id'] ) = array( $pair['b_id'], $pair['a_id'] );
+				}
+			}
+			$out[] = $pair;
+		}
+		return $out;
+	}
+
+	/**
+	 * One provider round trip: prompt, reply, parsed pairs.
+	 *
+	 * @param array<int, array{id: int, sku: string, name: string, price: float, category: string}> $catalog
+	 * @return list<array{a_id: int, b_id: int, confidence: float, reason: string}>
+	 */
+	private function request_pairs( array $catalog, MiningConfig $cfg ): array {
+		return $this->parse_response(
+			$this->llm->send_prompt(
+				$this->build_user_prompt( $catalog, $cfg ),
+				$this->system_prompt()
 			)
 		);
 	}
@@ -237,7 +301,7 @@ final class AiCatalogEngine implements EngineInterface {
 	 * markdown-fenced response despite the system prompt asking
 	 * for raw JSON.
 	 *
-	 * @return list<array{a_id: int, b_id: int, confidence: float}>
+	 * @return list<array{a_id: int, b_id: int, confidence: float, reason: string}>
 	 */
 	private function parse_response( string $response_text ): array {
 		$cleaned = trim( $response_text );
@@ -274,63 +338,37 @@ final class AiCatalogEngine implements EngineInterface {
 				'a_id'       => $a,
 				'b_id'       => $b,
 				'confidence' => max( 0.0, min( 1.0, $c ) ),
+				'reason'     => trim( wp_strip_all_tags( (string) ( $row['rationale'] ?? ( $row['reason'] ?? '' ) ) ) ),
 			);
 		}
 		return $pairs;
 	}
 
 	/**
-	 * Synthesize rule rows in the same shape the deterministic
-	 * engines emit. Support / lift are derived from the LLM's
-	 * confidence so the downstream scorer can rank these rules
-	 * alongside the real-data engines without special-casing.
+	 * Turn the suggestions into rule rows that say what they are: source
+	 * `ai`, no support and no lift (no order held the pair), the model's
+	 * own confidence, and its reason. The mining thresholds for support
+	 * and lift do not apply; they measure orders.
 	 *
 	 * @param array<int, array{id: int, sku: string, name: string, price: float, category: string}> $catalog
-	 * @param list<array{a_id: int, b_id: int, confidence: float}> $pairs
-	 * @return list<array{antecedent: int[], consequent_id: int, support: float, confidence: float, lift: float}>
+	 * @param list<array{a_id: int, b_id: int, confidence: float, reason: string}> $pairs
+	 * @return list<array{antecedent: int[], consequent_id: int, support: float, confidence: float, lift: float, revenue_score: float, source: string, ai_reason: string}>
 	 */
 	private function build_rules( array $catalog, MiningConfig $cfg, array $pairs ): array {
 		$valid_ids = array();
 		foreach ( $catalog as $p ) {
 			$valid_ids[ $p['id'] ] = true;
 		}
-		$catalog_size = count( $catalog );
 
 		$rules = array();
 		foreach ( $pairs as $pair ) {
 			if ( ! isset( $valid_ids[ $pair['a_id'] ], $valid_ids[ $pair['b_id'] ] ) ) {
 				continue;
 			}
-			$confidence = $pair['confidence'];
-			if ( $confidence <= 0.0 || $confidence < $cfg->min_confidence() ) {
+			if ( $pair['confidence'] <= 0.0 ) {
 				continue;
 			}
-
-			// Synthesize support + lift that compose sensibly with
-			// the deterministic engines when both run on the same
-			// store. Support ≈ confidence × (1/4 of fake transactions);
-			// lift ranges 1..5 based on confidence.
-			$fake_txn_count = $catalog_size * 4;
-			$support_count  = max( 2, (int) round( ( $confidence * $fake_txn_count ) / 4 ) );
-			$support        = $support_count / $fake_txn_count;
-			$lift           = 1.0 + $confidence * 4.0;
-
-			if ( $lift < $cfg->min_lift() ) {
-				continue;
-			}
-
-			$rules[] = array(
-				'antecedent'    => array( $pair['a_id'] ),
-				'consequent_id' => $pair['b_id'],
-				'support'       => $support,
-				'confidence'    => $confidence,
-				'lift'          => $lift,
-				// AI catalog rules have no revenue grounding (no
-				// order history). Leave at 0 so the Opportunities
-				// scorer falls back to confidence×lift, the only
-				// meaningful signal on this engine.
-				'revenue_score' => 0.0,
-			);
+			$rules[] = self::rule_row( $pair['a_id'], $pair['b_id'], $pair['confidence'], $pair['reason'] );
 
 			if ( count( $rules ) >= $cfg->max_rules() ) {
 				break;
@@ -338,5 +376,23 @@ final class AiCatalogEngine implements EngineInterface {
 		}
 
 		return $rules;
+	}
+
+	/**
+	 * The one shape an AI suggestion is stored in.
+	 *
+	 * @return array{antecedent: int[], consequent_id: int, support: float, confidence: float, lift: float, revenue_score: float, source: string, ai_reason: string}
+	 */
+	public static function rule_row( int $a_id, int $b_id, float $confidence, string $reason ): array {
+		return array(
+			'antecedent'    => array( $a_id ),
+			'consequent_id' => $b_id,
+			'support'       => 0.0,
+			'confidence'    => max( 0.0, min( 1.0, $confidence ) ),
+			'lift'          => 0.0,
+			'revenue_score' => 0.0,
+			'source'        => PairSource::AI,
+			'ai_reason'     => $reason,
+		);
 	}
 }

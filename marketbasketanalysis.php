@@ -3,7 +3,7 @@
  * Plugin Name:       MarketBasketAnalysis for WooCommerce
  * Plugin URI:        https://www.marketbasketanalysis.com/platforms/woocommerce
  * Description:       Profit-aware bundle intelligence. Mine real co-purchase patterns from your order history, score opportunities by margin, and ship recommendations to the storefront, all without a SaaS dependency.
- * Version:           0.17.0
+ * Version:           0.18.0
  * Requires at least: 6.4
  * Requires PHP:      8.1
  * Author:            MarketBasketAnalysis
@@ -24,7 +24,7 @@ defined( 'ABSPATH' ) || exit;
 
 // Single source of truth for version + paths. Every other file reads
 // from these constants; never hardcode version strings in subpackages.
-define( 'MBAWOO_VERSION', '0.17.0' );
+define( 'MBAWOO_VERSION', '0.18.0' );
 define( 'MBAWOO_PLUGIN_FILE', __FILE__ );
 define( 'MBAWOO_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'MBAWOO_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
@@ -101,6 +101,14 @@ add_action(
 		// columns added between releases without requiring a manual
 		// deactivate/reactivate cycle.
 		MarketBasketAnalysis\WooCommerce\Setup\Activator::maybe_upgrade();
+		// Additive schema and stored-value changes keyed on their own
+		// revision option, so they apply without a version bump.
+		MarketBasketAnalysis\WooCommerce\Setup\Activator::maybe_migrate();
+
+		// One-time restatement of stored profit figures as estimated profit
+		// per month. On admin_init because it reads product prices, which
+		// WooCommerce serves only after init.
+		add_action( 'admin_init', array( MarketBasketAnalysis\WooCommerce\Setup\Activator::class, 'maybe_restate_profit' ) );
 
 		// Sentry error forwarding. No-ops when neither MBAWOO_SENTRY_DSN
 		// constant nor mbawoo_sentry_dsn option is set. Hooks shutdown +

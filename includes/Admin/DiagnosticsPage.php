@@ -60,11 +60,10 @@ final class DiagnosticsPage {
 	}
 
 	public function register_menu(): void {
-		// Ordering is handled centrally by
-		// AdminMenu::relocate_mbawoo_submenu() at priority 9999; this page is
-		// added to that grouping map under "Insights".
+		// Hidden page (no menu row): reached from the Settings screen, which
+		// AdminMenu::HIDDEN_PAGES keeps highlighted while this page is open.
 		add_submenu_page(
-			AdminMenu::PARENT,
+			'',
 			__( 'MBA: Diagnostics', 'marketbasketanalysis' ),
 			__( 'MBA: Diagnostics', 'marketbasketanalysis' ),
 			AdminMenu::CAPABILITY,

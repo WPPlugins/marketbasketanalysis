@@ -305,6 +305,14 @@
                 doneLine.hidden = false;
             }
             renderPairs(data && data.pairs);
+            // No product has a cost: say so once, with the link to where
+            // costs are entered (the line is server-rendered, hidden).
+            if (data && data.noCost) {
+                var noCost = block.querySelector('.mbawoo-run-nocost');
+                if (noCost) {
+                    noCost.hidden = false;
+                }
+            }
             revealForward();
         }
 

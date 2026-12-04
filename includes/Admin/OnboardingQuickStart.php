@@ -151,7 +151,7 @@ final class OnboardingQuickStart {
 					$this->render_step(
 						++$step_n,
 						__( 'Set up your AI provider key', 'marketbasketanalysis' ),
-						__( 'Your weekly plan is written by an AI model using your own Anthropic or OpenAI key, so your data and spend stay yours. Get a key from the provider, then paste it into Settings under AI Catalog Pairing and Save.', 'marketbasketanalysis' ),
+						__( 'Your weekly plan is written by an AI model using your own Anthropic or OpenAI key, so your data and spend stay yours. Get a key from the provider, then paste it into Settings, on the AI tab under "Advanced: Use your own AI key instead", and Save.', 'marketbasketanalysis' ),
 						false,
 						! $step2_done,
 						array(

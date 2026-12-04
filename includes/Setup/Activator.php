@@ -68,6 +68,106 @@ final class Activator {
 	}
 
 	/**
+	 * Revision of the additive schema and stored-value changes that are
+	 * keyed on their own option, not on the plugin version, so they land on
+	 * the first request after the code does without a version bump.
+	 *
+	 * 1 = wp_mbawoo_rules gains `source`, `ai_verdict` and `ai_reason`; the
+	 *     rules of AI catalog runs are marked `ai`; the merchant's own AI
+	 *     provider keys are rewritten encrypted (Ai\KeyVault).
+	 */
+	public const SCHEMA_REVISION = 1;
+
+	/**
+	 * Apply the additive changes above once. Nothing is dropped or
+	 * rewritten beyond the two things named: columns are added by dbDelta,
+	 * `source` is set on rows whose job ran the AI catalog engine, and a
+	 * plain provider key becomes an encrypted one.
+	 */
+	public static function maybe_migrate(): void {
+		if ( (int) get_option( 'mbawoo_schema_revision', 0 ) >= self::SCHEMA_REVISION ) {
+			return;
+		}
+		// Record first, so a failure below cannot repeat on every request.
+		update_option( 'mbawoo_schema_revision', self::SCHEMA_REVISION );
+		try {
+			self::create_tables();
+			self::backfill_rule_source();
+			self::seed_defaults();
+			\MarketBasketAnalysis\WooCommerce\Ai\KeyVault::migrate_stored_keys();
+		} catch ( \Throwable $e ) {
+			return;
+		}
+	}
+
+	/**
+	 * Mark the rules of AI catalog runs as AI suggestions. Before `source`
+	 * existed, the AI catalog engine stored its pairs with made-up support
+	 * and lift so they looked like order data; the job's engine name is the
+	 * one reliable way to tell them apart. The stored numbers are left as
+	 * they are (nothing is deleted); the screens ignore them for an AI row.
+	 */
+	private static function backfill_rule_source(): void {
+		global $wpdb;
+		if ( ! $wpdb instanceof \wpdb ) {
+			return;
+		}
+		$prior_suppress = $wpdb->suppress_errors( true );
+		$wpdb->query(
+			$wpdb->prepare(
+				'UPDATE %i AS r INNER JOIN %i AS j ON j.job_id = r.job_id SET r.source = %s WHERE j.engine = %s AND r.source <> %s',
+				$wpdb->prefix . 'mbawoo_rules',
+				$wpdb->prefix . 'mbawoo_jobs',
+				\MarketBasketAnalysis\WooCommerce\Mining\PairSource::AI,
+				'ai_catalog',
+				\MarketBasketAnalysis\WooCommerce\Mining\PairSource::AI
+			)
+		);
+		$wpdb->suppress_errors( $prior_suppress );
+	}
+
+	/**
+	 * Version of the profit figure's definition the stored figures follow.
+	 * 2 = estimated profit per month (Mining\OpportunityProfit).
+	 */
+	public const PROFIT_DEFINITION = 2;
+
+	/**
+	 * One-time restatement of the stored profit figures after the definition
+	 * changed to "estimated profit per month". Keyed on its own option, not
+	 * on the plugin version, so it runs once on the first admin request
+	 * after the code lands and never again. No schema change: the latest
+	 * job's rows are recomputed from numbers already stored. A fresh install
+	 * has no rows and only records the marker.
+	 *
+	 * Hooked on admin_init, not run from maybe_upgrade(): it reads product
+	 * prices, and WooCommerce only serves products once `init` has run.
+	 */
+	public static function maybe_restate_profit(): void {
+		if ( (int) get_option( 'mbawoo_profit_definition', 0 ) >= self::PROFIT_DEFINITION ) {
+			return;
+		}
+		global $wpdb;
+		if ( ! $wpdb instanceof \wpdb || ! function_exists( 'wc_get_product' ) || ! did_action( 'init' ) ) {
+			return; // Not ready to read products; try again on a later request.
+		}
+		// Record first, so a failure below cannot repeat on every request.
+		update_option( 'mbawoo_profit_definition', self::PROFIT_DEFINITION );
+		try {
+			$found = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $wpdb->prefix . 'mbawoo_opportunities' ) ) );
+			if ( $found === null || $found === '' ) {
+				return;
+			}
+			( new \MarketBasketAnalysis\WooCommerce\Mining\OpportunityPromoter(
+				$wpdb,
+				new \MarketBasketAnalysis\WooCommerce\Repository\OpportunityRepository( $wpdb )
+			) )->recompute_latest_job_profit();
+		} catch ( \Throwable $e ) {
+			return;
+		}
+	}
+
+	/**
 	 * One-time backfill of mbawoo_rules.antecedent_single_id for rows
 	 * mined before the column existed, so already-mined jobs resolve
 	 * recommendations through the indexed lookup without re-running
@@ -182,6 +282,9 @@ final class Activator {
 			confidence DECIMAL(8,6) NOT NULL,
 			lift DECIMAL(10,4) NOT NULL,
 			revenue_score DECIMAL(12,4) NOT NULL DEFAULT 0.0000,
+			source VARCHAR(16) NOT NULL DEFAULT 'orders',
+			ai_verdict VARCHAR(16) NOT NULL DEFAULT '',
+			ai_reason TEXT NULL,
 			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			PRIMARY KEY (rule_id),
 			KEY job_consequent (job_id, consequent_id),
@@ -546,6 +649,16 @@ final class Activator {
 			'mbawoo_auto_mining_cadence_days'        => '7',
 			'mbawoo_velocity_trigger_threshold'      => '50',
 			'mbawoo_default_window_days'             => '90',
+			// The MBA Plus licence key. Empty until the merchant enters one
+			// under Settings, Connect MBA Plus; nothing contacts the licence
+			// server while it is empty.
+			'mbawoo_pro_license_key'                 => '',
+			// Persisted plan tier (free | pro | enterprise), read by the plan
+			// resolver. The full build's billing writes it; a licence
+			// key lifts a site to Plus without it. Seeded "free" so a fresh
+			// install resolves a real value. add_option below is a no-op
+			// when it already exists.
+			'mbawoo_tier'                            => 'free',
 			'mbawoo_alert_email'                     => '',
 			'mbawoo_min_opportunity_score'           => '0',
 			'mbawoo_webhook_url'                     => '',
@@ -566,11 +679,14 @@ final class Activator {
 			'mbawoo_chat_monthly_token_budget'       => '200000',
 			'mbawoo_rationale_monthly_token_budget'  => '100000',
 			'mbawoo_bundle_builder_enabled'          => 'no',
-			// Post-purchase upsell (Thank You page). On by default — it's a
-			// free-tier, high-converting surface that reuses the same mined
-			// recommendations as the FBT widget and self-suppresses when
-			// there's nothing to show.
-			\MarketBasketAnalysis\WooCommerce\Storefront\PostPurchaseRenderer::OPT_ENABLED => 'yes',
+			// One-click product-page placement of the Frequently bought
+			// together widget. OFF by default: it changes the storefront.
+			\MarketBasketAnalysis\WooCommerce\Frontend\FbtAutoPlacement::OPT_ENABLED => 'no',
+			// Managed AI (MBA's servers). OFF by default: opt-in only.
+			\MarketBasketAnalysis\WooCommerce\Ai\ManagedAiClient::OPT_ENABLED => 'no',
+			// Post-purchase offers (order-received page). OFF by default:
+			// the merchant opts in under Settings, widget placement.
+			\MarketBasketAnalysis\WooCommerce\Storefront\PostPurchaseRenderer::OPT_ENABLED => 'no',
 			\MarketBasketAnalysis\WooCommerce\Storefront\PostPurchaseRenderer::OPT_MAX_ITEMS => 3,
 			// Slide-out cart drawer (storefront). OFF by default: it
 			// injects a mini-cart affordance the theme didn't ship, so the

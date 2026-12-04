@@ -9,6 +9,8 @@ declare(strict_types=1);
 
 namespace MarketBasketAnalysis\WooCommerce\Email;
 
+use MarketBasketAnalysis\WooCommerce\FeatureFlags;
+
 defined( 'ABSPATH' ) || exit;
 
 /**
@@ -130,6 +132,18 @@ final class PostInstallSequence {
 	}
 
 	/**
+	 * One sentence saying which setup tips emails an opt-in sends, for the
+	 * opt-in controls. The day 3 and day 7 tips are off behind
+	 * LIFECYCLE_EMAILS_ENABLED, so the copy only promises the emails that
+	 * are really sent.
+	 */
+	public static function schedule_description(): string {
+		return FeatureFlags::lifecycle_emails_enabled()
+			? __( 'Four short setup tips emails to your address: one when you turn this on, then after 1, 3, and 7 days.', 'marketbasketanalysis' )
+			: __( 'Two short setup tips emails to your address: one when you turn this on, and one a day later.', 'marketbasketanalysis' );
+	}
+
+	/**
 	 * Settings API sanitize callback for OPT_ENABLED. options.php posts
 	 * every registered option of the group, and a field on another tab
 	 * arrives as null: keep the stored value then, so saving an unrelated
@@ -203,6 +217,10 @@ final class PostInstallSequence {
 		self::stop_sequence();
 		$now = time();
 		foreach ( self::DRIP_OFFSET_DAYS as $hook => $days ) {
+			// The day 3 and day 7 tips are off behind LIFECYCLE_EMAILS_ENABLED.
+			if ( self::HOOK_T1 !== $hook && ! FeatureFlags::lifecycle_emails_enabled() ) {
+				continue;
+			}
 			wp_schedule_single_event( $now + ( $days * self::ONE_DAY_SECS ), $hook );
 		}
 
@@ -275,6 +293,9 @@ final class PostInstallSequence {
 	}
 
 	public function send_t3_opportunities_check(): void {
+		if ( ! FeatureFlags::lifecycle_emails_enabled() ) {
+			return;
+		}
 		if ( ! $this->is_enabled() ) {
 			return;
 		}
@@ -288,6 +309,9 @@ final class PostInstallSequence {
 	}
 
 	public function send_t7_fbt_widget_embed(): void {
+		if ( ! FeatureFlags::lifecycle_emails_enabled() ) {
+			return;
+		}
 		if ( ! $this->is_enabled() ) {
 			return;
 		}

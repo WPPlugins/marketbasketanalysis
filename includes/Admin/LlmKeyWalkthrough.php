@@ -19,7 +19,7 @@
  *
  * The provider sign-up links are the providers' own API-keys pages and
  * open in a new tab. The "Open Settings" button deep-links to this
- * plugin's Settings page, AI Catalog Pairing tab (?tab=ai), which is
+ * plugin's Settings page, AI tab (?tab=ai), which is
  * where the provider select + per-provider key fields live.
  *
  * @package MarketBasketAnalysis
@@ -38,7 +38,7 @@ final class LlmKeyWalkthrough {
 	public const OPENAI_KEYS_URL    = 'https://platform.openai.com/api-keys';
 
 	/**
-	 * Deep-link to the AI Catalog Pairing settings tab. The tab query
+	 * Deep-link to the AI settings tab. The tab query
 	 * var is this platform's anchor mechanism for the AI/LLM section;
 	 * there is no in-page DOM anchor, so ?tab=ai is the closest the
 	 * settings page exposes.
@@ -112,7 +112,7 @@ final class LlmKeyWalkthrough {
 
 		// Step 3: paste it into Settings (deep-link is the primary button below).
 		echo '<li style="margin-bottom:0.6em;">'
-			. esc_html__( 'Paste it into Settings, under AI Catalog Pairing, for the provider you picked.', 'marketbasketanalysis' )
+			. esc_html__( 'Paste it into Settings, on the AI tab under "Advanced: Use your own AI key instead", for the provider you picked.', 'marketbasketanalysis' )
 			. '</li>';
 
 		// Step 4: save + refresh / save.

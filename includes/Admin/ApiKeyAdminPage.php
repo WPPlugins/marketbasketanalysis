@@ -32,8 +32,10 @@ final class ApiKeyAdminPage {
 	}
 
 	public function register_menu(): void {
+		// Hidden page (no menu row): reached from the Settings screen, which
+		// AdminMenu::HIDDEN_PAGES keeps highlighted while this page is open.
 		add_submenu_page(
-			AdminMenu::PARENT,
+			'',
 			__( 'MBA: API Keys', 'marketbasketanalysis' ),
 			__( 'MBA: API Keys', 'marketbasketanalysis' ),
 			AdminMenu::CAPABILITY,

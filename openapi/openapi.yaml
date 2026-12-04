@@ -53,6 +53,18 @@ components:
         confidence:
           type: number
           format: float
+        imageUrl:
+          type: string
+          description: Product thumbnail URL. Empty when the product has no image.
+        price:
+          type: string
+          description: Current price as a decimal string in the store currency. Empty when no price is set.
+        currency:
+          type: string
+          description: ISO 4217 store currency code.
+        url:
+          type: string
+          description: Product page URL.
     Substitution:
       type: object
       properties:

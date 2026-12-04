@@ -70,6 +70,7 @@ final class Help {
 	public const CAMPAIGN_SETTINGS_NOTIFICATIONS  = 'settings-notifications';
 	public const CAMPAIGN_SETTINGS_COST           = 'settings-cost';
 	public const CAMPAIGN_SETTINGS_SCORING        = 'settings-scoring';
+	public const CAMPAIGN_SETTINGS_PRO            = 'settings-pro';
 
 	// Generic "Help / Docs" entry point. Lands on the docs index for this
 	// platform (the WooCommerce quickstart hub) rather than a per-section
@@ -110,6 +111,7 @@ final class Help {
 		self::CAMPAIGN_SETTINGS_NOTIFICATIONS  => array( '/docs/configuration', 'notifications' ),
 		self::CAMPAIGN_SETTINGS_COST           => array( '/docs/configuration', 'cost' ),
 		self::CAMPAIGN_SETTINGS_SCORING        => array( '/docs/configuration', 'scoring' ),
+		self::CAMPAIGN_SETTINGS_PRO            => array( '/docs/configuration', 'pro-license' ),
 		// Dashboard / onboarding / rationale surfaces have no dedicated
 		// doc section in the map, so they land on the WooCommerce
 		// quickstart with a page-specific campaign slug.

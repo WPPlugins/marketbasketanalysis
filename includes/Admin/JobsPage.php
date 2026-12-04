@@ -85,10 +85,10 @@ final class JobsPage {
 	}
 
 	public function register_menu(): void {
-		// Ordering is handled centrally by
-		// AdminMenu::relocate_mbawoo_submenu() at priority 9999.
+		// Hidden page (no menu row): reached from the Home screen, which
+		// AdminMenu::HIDDEN_PAGES keeps highlighted while this page is open.
 		add_submenu_page(
-			AdminMenu::PARENT,
+			'',
 			__( 'MBA: Jobs', 'marketbasketanalysis' ),
 			__( 'MBA: Jobs', 'marketbasketanalysis' ),
 			AdminMenu::CAPABILITY,

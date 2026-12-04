@@ -114,7 +114,12 @@ final class RecommendationsResolver {
 		// this one product — identical result set to the prior
 		// `antecedent_json = [product_id]` compare, just index-backed.
 		// Multi-item (Kit/cart) recommendations use a different path.
-		$sql = 'SELECT r.consequent_id AS product_id, r.confidence, r.lift, o.score
+		//
+		// A pair suggested by AI is not evidence, so it reaches the
+		// storefront only once the merchant sets it live (Show on product
+		// page, override_pinned). The query reads more rows than asked for
+		// so dropping AI rows still leaves enough order-based ones.
+		$sql = 'SELECT r.consequent_id AS product_id, r.confidence, r.lift, r.source, o.score, o.override_pinned
 				FROM %i AS o
 				INNER JOIN %i AS r ON r.rule_id = o.rule_id
 				WHERE r.job_id = %d
@@ -124,7 +129,7 @@ final class RecommendationsResolver {
 				LIMIT %d';
 
 		$rows = $this->wpdb->get_results(
-			$this->wpdb->prepare( $sql, $opps_table, $rules_table, $job_id, $product_id, $limit ),
+			$this->wpdb->prepare( $sql, $opps_table, $rules_table, $job_id, $product_id, $limit * 4 ),
 			ARRAY_A
 		);
 
@@ -132,18 +137,118 @@ final class RecommendationsResolver {
 			return array();
 		}
 
-		$result = array_map(
-			static fn ( array $row ) => array(
+		$result = array();
+		foreach ( $rows as $row ) {
+			if ( ! self::may_serve( $row ) ) {
+				continue;
+			}
+			$result[] = array(
 				'product_id' => (int) $row['product_id'],
 				'confidence' => (float) $row['confidence'],
 				'lift'       => (float) $row['lift'],
 				'score'      => (float) $row['score'],
-			),
-			$rows
-		);
+			);
+			if ( count( $result ) >= $limit ) {
+				break;
+			}
+		}
 
 		set_transient( $cache_key, $result, self::CACHE_TTL );
 
+		return $result;
+	}
+
+	/**
+	 * Whether the storefront may show this row. A pair mined from orders
+	 * always may. A pair suggested by AI has no order evidence, so it is
+	 * shown only after the merchant sets it live on Opportunities (Show on
+	 * product page, which pins it).
+	 *
+	 * @param array<string, mixed> $row A row carrying `source` and `override_pinned`.
+	 */
+	public static function may_serve( array $row ): bool {
+		if ( ! \MarketBasketAnalysis\WooCommerce\Mining\PairSource::is_ai( $row ) ) {
+			return true;
+		}
+		return 1 === (int) ( $row['override_pinned'] ?? 0 );
+	}
+
+	/**
+	 * The recommendations for one product that rest on order evidence: the
+	 * same rows and order as for_product(), minus every pair suggested by
+	 * AI and every pair bought together fewer times than the evidence floor
+	 * (Mining\OpportunityRank::MIN_PAIR_ORDERS_FOR_RANK). Used by the
+	 * post-purchase offers, which never show an AI suggestion, even one the
+	 * merchant set live.
+	 *
+	 * Not cached: it runs once per order-received page view.
+	 *
+	 * @return array<int, array{
+	 *   product_id: int,
+	 *   confidence: float,
+	 *   lift: float,
+	 *   score: float
+	 * }>
+	 */
+	public function for_product_with_evidence( int $product_id, int $limit = 3 ): array {
+		if ( $product_id <= 0 ) {
+			return array();
+		}
+		$job_id = $this->latest_done_job_id();
+		if ( $job_id === 0 ) {
+			return array();
+		}
+		$limit        = max( 1, min( 6, $limit ) );
+		$transactions = (int) $this->wpdb->get_var(
+			$this->wpdb->prepare(
+				'SELECT transactions_analyzed FROM %i WHERE job_id = %d',
+				$this->wpdb->prefix . 'mbawoo_jobs',
+				$job_id
+			)
+		);
+
+		// Read more rows than asked for, so the floor has headroom.
+		$rows = $this->wpdb->get_results(
+			$this->wpdb->prepare(
+				'SELECT r.consequent_id AS product_id, r.confidence, r.lift, r.support, r.source, o.score
+				FROM %i AS o
+				INNER JOIN %i AS r ON r.rule_id = o.rule_id
+				WHERE r.job_id = %d
+				  AND r.antecedent_single_id = %d
+				  AND o.override_dismissed = 0
+				ORDER BY o.override_pinned DESC, o.score DESC
+				LIMIT %d',
+				$this->wpdb->prefix . 'mbawoo_opportunities',
+				$this->wpdb->prefix . 'mbawoo_rules',
+				$job_id,
+				$product_id,
+				$limit * 4
+			),
+			ARRAY_A
+		);
+		if ( ! is_array( $rows ) ) {
+			return array();
+		}
+
+		$result = array();
+		foreach ( $rows as $row ) {
+			if ( \MarketBasketAnalysis\WooCommerce\Mining\PairSource::is_ai( $row ) ) {
+				continue;
+			}
+			$pair_orders = \MarketBasketAnalysis\WooCommerce\Mining\OpportunityProfit::times_bought_together( (float) ( $row['support'] ?? 0 ), $transactions );
+			if ( ! \MarketBasketAnalysis\WooCommerce\Mining\OpportunityRank::meets_floor( $pair_orders ) ) {
+				continue;
+			}
+			$result[] = array(
+				'product_id' => (int) $row['product_id'],
+				'confidence' => (float) $row['confidence'],
+				'lift'       => (float) $row['lift'],
+				'score'      => (float) $row['score'],
+			);
+			if ( count( $result ) >= $limit ) {
+				break;
+			}
+		}
 		return $result;
 	}
 
@@ -369,6 +474,28 @@ final class RecommendationsResolver {
 	 * instead of waiting out the 5-minute TTL. Old entries are simply
 	 * never read again and expire on their own.
 	 */
+	/**
+	 * What a client needs to draw a recommended product without a second
+	 * lookup: image, price, currency and link. Shared by every
+	 * recommendation payload so they agree on field names.
+	 *
+	 * `price` is the product's current price as a decimal string in the
+	 * store currency (empty when the product has no price set); `imageUrl`
+	 * is empty when the product has no image.
+	 *
+	 * @return array{imageUrl:string, price:string, currency:string, url:string}
+	 */
+	public static function product_card( \WC_Product $product ): array {
+		$image_id = (int) $product->get_image_id();
+		$image    = $image_id > 0 ? wp_get_attachment_image_url( $image_id, 'woocommerce_thumbnail' ) : '';
+		return array(
+			'imageUrl' => is_string( $image ) ? $image : '',
+			'price'    => (string) $product->get_price(),
+			'currency' => function_exists( 'get_woocommerce_currency' ) ? (string) get_woocommerce_currency() : '',
+			'url'      => (string) get_permalink( $product->get_id() ),
+		);
+	}
+
 	public static function flush_recommendation_cache(): void {
 		$gen = (int) get_option( self::GEN_OPTION, 0 );
 		update_option( self::GEN_OPTION, $gen + 1, false );

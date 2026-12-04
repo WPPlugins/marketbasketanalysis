@@ -34,7 +34,7 @@ final class OpenAiClient implements LlmClientInterface {
 		$api_key = $this->resolve_api_key();
 		if ( $api_key === '' ) {
 			throw new \RuntimeException(
-				'OpenAI API key is not configured. Set it in MBA Settings > AI Catalog Pairing.'
+				'OpenAI API key is not configured. Set it in MBA Settings > AI.'
 			);
 		}
 
@@ -107,6 +107,6 @@ final class OpenAiClient implements LlmClientInterface {
 	}
 
 	private function resolve_api_key(): string {
-		return trim( (string) get_option( 'mbawoo_ai_openai_api_key', '' ) );
+		return trim( KeyVault::read( 'mbawoo_ai_openai_api_key' ) );
 	}
 }

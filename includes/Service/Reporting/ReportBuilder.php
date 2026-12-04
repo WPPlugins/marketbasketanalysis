@@ -175,7 +175,7 @@ final class ReportBuilder {
 			case self::METRIC_EXEC_ATTRIBUTED_REVENUE:
 				return __( 'Attributed revenue', 'marketbasketanalysis' );
 			case self::METRIC_EXEC_ESTIMATED_PROFIT:
-				return __( 'Estimated profit lift', 'marketbasketanalysis' );
+				return __( 'Estimated profit lift per month', 'marketbasketanalysis' );
 			case self::METRIC_EXEC_BUNDLES_PUBLISHED:
 			case self::METRIC_PIPELINE_BUNDLES_PUBLISHED:
 				return __( 'Bundles published', 'marketbasketanalysis' );
@@ -188,7 +188,7 @@ final class ReportBuilder {
 			case self::METRIC_PIPELINE_BUNDLE_ATTRIBUTED_REVENUE:
 				return __( 'Bundle-attributed revenue', 'marketbasketanalysis' );
 			case self::METRIC_MARGIN_TOTAL_PROFIT:
-				return __( 'Total estimated profit lift', 'marketbasketanalysis' );
+				return __( 'Total estimated profit lift per month', 'marketbasketanalysis' );
 			default:
 				return __( 'Metric breakdown', 'marketbasketanalysis' );
 		}
@@ -263,21 +263,13 @@ final class ReportBuilder {
 			)
 		);
 
-		// Estimated lift summed across the active recommendations. WC stores
-		// the scorer's estimate in estimated_profit; we surface it as both
-		// the revenue and profit lift line (there is no separate revenue
-		// column), with the implied margin derived per row in margin_impact.
-		$est_profit = (float) $this->wpdb->get_var(
-			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- table name from trusted $wpdb->prefix; no user input.
-			"SELECT COALESCE( SUM( estimated_profit ), 0 ) FROM {$opps_table} WHERE override_dismissed = 0"
-		);
-
+		// No summed profit figure: adding up every opportunity counts a pair
+		// once per direction and again for each overlapping rule.
 		return array(
 			'recommendations_generated' => (int) $value['recommendations_generated'],
 			'recommendations_accepted'  => $accepted,
 			'orders_influenced'         => (int) $value['orders_influenced'],
 			'attributed_revenue'        => (float) $value['attributed_revenue'],
-			'estimated_monthly_profit'  => $est_profit,
 			'bundles_published'         => (int) $value['bundles_published'],
 			'top_bundles'               => $this->top_bundles( $window ),
 		);
@@ -442,14 +434,12 @@ final class ReportBuilder {
 		);
 		$rows = is_array( $rows ) ? $rows : array();
 
-		$out          = array();
-		$total_profit = 0.0;
-		$rank         = 0;
+		$out  = array();
+		$rank = 0;
 		foreach ( $rows as $row ) {
 			++$rank;
-			$profit        = (float) $row['estimated_profit'];
-			$total_profit += $profit;
-			$out[]         = array(
+			$profit = (float) $row['estimated_profit'];
+			$out[]  = array(
 				'opportunity_id'   => (int) $row['opportunity_id'],
 				'rank'             => $rank,
 				'action'           => (string) $row['action'],
@@ -461,10 +451,9 @@ final class ReportBuilder {
 		}
 
 		return array(
-			'scoring_mode'           => $scoring_mode,
-			'cost_mode'              => $cost_mode,
-			'total_estimated_profit' => $total_profit,
-			'rows'                   => $out,
+			'scoring_mode' => $scoring_mode,
+			'cost_mode'    => $cost_mode,
+			'rows'         => $out,
 		);
 	}
 
@@ -990,7 +979,7 @@ final class ReportBuilder {
 				self::col( 'product', __( 'Recommended product', 'marketbasketanalysis' ), 'text' ),
 				self::col( 'action', __( 'Action', 'marketbasketanalysis' ), 'text' ),
 				self::col( 'lift', __( 'Lift', 'marketbasketanalysis' ), 'number' ),
-				self::col( 'estimated_profit', __( 'Estimated profit', 'marketbasketanalysis' ), 'money' ),
+				self::col( 'estimated_profit', __( 'Estimated profit per month', 'marketbasketanalysis' ), 'money' ),
 			),
 			$out
 		);

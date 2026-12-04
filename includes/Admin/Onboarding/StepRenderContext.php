@@ -56,6 +56,8 @@ final class StepRenderContext {
 	 *                                                                (completed orders, order-history span, customers).
 	 * @param ResultsMetrics|null             $results_metrics        Review only: the results-metrics block's totals
 	 *                                                                (pairings found, bundle opportunities, monthly lift).
+	 * @param bool                            $no_cost                Run only: the finished run found pairs and no
+	 *                                                                product among them has a cost.
 	 */
 	public function __construct(
 		public readonly OnboardingSignals $signals,
@@ -72,7 +74,8 @@ final class StepRenderContext {
 		public readonly bool $auto_started = false,
 		public readonly array $analysis_log = array(),
 		public readonly ?StoreMetrics $store_metrics = null,
-		public readonly ?ResultsMetrics $results_metrics = null
+		public readonly ?ResultsMetrics $results_metrics = null,
+		public readonly bool $no_cost = false
 	) {}
 
 	/**
@@ -106,7 +109,8 @@ final class StepRenderContext {
 			$this->auto_started,
 			$this->analysis_log,
 			$this->store_metrics,
-			$results_metrics
+			$results_metrics,
+			$this->no_cost
 		);
 	}
 
@@ -123,7 +127,8 @@ final class StepRenderContext {
 		bool $run_in_flight,
 		bool $auto_started,
 		array $analysis_log,
-		?StoreMetrics $store_metrics = null
+		?StoreMetrics $store_metrics = null,
+		bool $no_cost = false
 	): self {
 		return new self(
 			$this->signals,
@@ -140,7 +145,8 @@ final class StepRenderContext {
 			$auto_started,
 			$analysis_log,
 			$store_metrics,
-			$this->results_metrics
+			$this->results_metrics,
+			$no_cost
 		);
 	}
 }

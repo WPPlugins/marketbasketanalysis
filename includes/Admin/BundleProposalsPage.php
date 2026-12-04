@@ -75,13 +75,12 @@ final class BundleProposalsPage {
 	}
 
 	public function register_menu(): void {
-		// Ordering is handled centrally by AdminMenu::relocate_mbawoo_submenu()
-		// at priority 9999; the slug is registered in AdminMenu's grouping
-		// map under "Storefront offers".
+		// The Bundles row of the five-entry menu; ordering is handled
+		// centrally by AdminMenu::relocate_mbawoo_submenu() at priority 9999.
 		add_submenu_page(
 			AdminMenu::PARENT,
-			__( 'MBA: Bundle Proposals', 'marketbasketanalysis' ),
-			__( 'MBA: Bundle Proposals', 'marketbasketanalysis' ),
+			__( 'MBA: Bundles', 'marketbasketanalysis' ),
+			__( 'MBA: Bundles', 'marketbasketanalysis' ),
 			AdminMenu::CAPABILITY,
 			self::SLUG,
 			array( $this, 'render' )
@@ -398,15 +397,20 @@ final class BundleProposalsPage {
 		$action_url = admin_url( 'admin-post.php' );
 
 		echo '<div class="wrap" style="' . esc_attr( AdminLayout::wrap_style() ) . '">';
-		echo '<h1>' . esc_html__( 'Bundle proposals', 'marketbasketanalysis' ) . '</h1>';
+		echo '<h1>' . esc_html__( 'MBA: Bundles', 'marketbasketanalysis' ) . '</h1>';
 
-		echo '<p>' . esc_html__( 'Each mining run proposes bundles from your top opportunities. Approve one to promote it to a live bundle on your storefront and auto-create its discount, or reject it. An enabled bundle discounts the cart automatically once a shopper adds every bundle item, with no coupon code to enter. Disable a bundle to remove its discount. Every change is recorded in the audit trail on each card.', 'marketbasketanalysis' ) . '</p>';
+		echo '<p>' . esc_html__( 'Bundles come from your opportunities: each mining run proposes some, and Create bundle on the Opportunities screen adds more. Approve one to make it a live bundle on your storefront with its discount, or reject it. An enabled bundle discounts the cart automatically once a shopper adds every bundle item, with no coupon code to enter. The discount shows as its own line in the cart and combines with a coupon the shopper enters, except a coupon you marked Individual use only: that coupon applies alone. Disable a bundle to remove its discount. Every change is recorded in the audit trail on each card.', 'marketbasketanalysis' ) . '</p>';
 
 		$this->render_flash();
 
 		if ( $proposals === array() ) {
 			echo '<div class="notice notice-info inline" style="margin:1em 0;padding:1em;"><p>';
-			echo esc_html__( 'No bundle proposals yet. Run a mining job and promote your opportunities; bundle-eligible pairs show up here for review.', 'marketbasketanalysis' );
+			echo esc_html__( 'No bundles yet. Open Opportunities and choose Create bundle on a row; it shows up here for review.', 'marketbasketanalysis' );
+			printf(
+				' <a href="%s">%s</a>',
+				esc_url( admin_url( 'admin.php?page=' . OpportunitiesPage::SLUG ) ),
+				esc_html__( 'Go to Opportunities', 'marketbasketanalysis' )
+			);
 			echo '</p></div>';
 			echo '</div>';
 			return;
@@ -440,6 +444,8 @@ final class BundleProposalsPage {
 			return;
 		}
 		$messages = array(
+			'created'          => array( 'success', __( 'Bundle created. Approve it below to put it live with its discount.', 'marketbasketanalysis' ) ),
+			'create_failed'    => array( 'warning', __( 'Could not create a bundle from that opportunity. Try again from the Opportunities screen.', 'marketbasketanalysis' ) ),
 			'enabled'          => array( 'success', __( 'Bundle enabled. It is live on your storefront recommendation surfaces, and its discount auto-applies at the cart once every bundle item is added, so shoppers see the price drop without a code.', 'marketbasketanalysis' ) ),
 			'drafted'          => array( 'success', __( 'Bundle approved and saved as a draft.', 'marketbasketanalysis' ) ),
 			'disabled'         => array( 'info', __( 'Bundle disabled. Its discount coupon is removed and no longer auto-applies. Re-enable it any time.', 'marketbasketanalysis' ) ),
@@ -517,7 +523,7 @@ final class BundleProposalsPage {
 
 		// Right: estimated lifts.
 		echo '<div style="text-align:right;white-space:nowrap;">';
-		echo '<div style="font-size:0.8em;color:#646970;font-weight:500;">' . esc_html__( 'Est. monthly profit lift', 'marketbasketanalysis' ) . '</div>';
+		echo '<div style="font-size:0.8em;color:#646970;font-weight:500;">' . esc_html__( 'Est. profit per month', 'marketbasketanalysis' ) . '</div>';
 		$profit = $proposal['est_profit_lift'];
 		if ( $profit === null ) {
 			echo '<div style="font-size:1.25em;font-weight:700;color:#8a8f94;">' . esc_html__( 'no price data', 'marketbasketanalysis' ) . '</div>';

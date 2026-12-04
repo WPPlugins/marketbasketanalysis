@@ -480,17 +480,21 @@ final class RestApi {
 		// queried. ORDER BY / LIMIT are unchanged, so the returned
 		// rules (for the single-product case) are the same set, same
 		// order, minus the multi-item rows that never should have
-		// appeared here.
+		// appeared here. A pair suggested by AI is not evidence: it is
+		// served only once the merchant sets it live (pinned).
 		$rows = $wpdb->get_results(
 			$wpdb->prepare(
 				"SELECT consequent_id, confidence, lift
 				 FROM {$rules_table}
 				 WHERE job_id = %d
 				   AND antecedent_single_id = %d
+				   AND ( source <> %s OR rule_id IN ( SELECT rule_id FROM %i WHERE override_pinned = 1 AND override_dismissed = 0 ) )
 				 ORDER BY confidence DESC, lift DESC
 				 LIMIT %d",
 				$latest_job_id,
 				$product_id,
+				\MarketBasketAnalysis\WooCommerce\Mining\PairSource::AI,
+				$wpdb->prefix . 'mbawoo_opportunities',
 				$limit
 			),
 			ARRAY_A
@@ -503,13 +507,17 @@ final class RestApi {
 			if ( ! $product ) {
 				continue;
 			}
-			$recommendations[] = array(
-				'productId'   => $pid,
-				'sku'         => (string) $product->get_sku(),
-				'title'       => (string) $product->get_name(),
-				'vendor'      => null,
-				'productType' => (string) $product->get_type(),
-				'confidence'  => (float) $row['confidence'],
+			$recommendations[] = array_merge(
+				array(
+					'productId'   => $pid,
+					'sku'         => (string) $product->get_sku(),
+					'title'       => (string) $product->get_name(),
+					'vendor'      => null,
+					'productType' => (string) $product->get_type(),
+					'confidence'  => (float) $row['confidence'],
+				),
+				// imageUrl, price, currency, url.
+				\MarketBasketAnalysis\WooCommerce\Frontend\RecommendationsResolver::product_card( $product )
 			);
 		}
 
@@ -529,8 +537,10 @@ final class RestApi {
 	 * other within the TTL.
 	 */
 	private function recommendations_cache_key( int $job_id, int $product_id, int $limit ): string {
+		// v2: the payload gained imageUrl / price / currency / url, so a v1
+		// entry cached before the upgrade is never served.
 		$gen       = (int) get_option( 'mbawoo_recs_gen', 0 );
-		$canonical = sprintf( 'mba:recs:v1:site:%d:%d:rest_single:%d:%d', $gen, $job_id, $product_id, $limit );
+		$canonical = sprintf( 'mba:recs:v2:site:%d:%d:rest_single:%d:%d', $gen, $job_id, $product_id, $limit );
 		return 'mbawoo_recs_' . md5( $canonical );
 	}
 

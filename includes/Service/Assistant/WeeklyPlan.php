@@ -213,7 +213,7 @@ final class WeeklyPlan {
 				'rank'                     => (int) ( $row['opportunity_id'] ?? 0 ),
 				'recommended_action'       => (string) ( $row['action'] ?? '' ),
 				'opportunity_score'        => (float) ( $row['score'] ?? 0.0 ),
-				'est_monthly_revenue_lift' => isset( $row['estimated_profit'] )
+				'est_monthly_profit'       => isset( $row['estimated_profit'] )
 					? (float) $row['estimated_profit']
 					: null,
 				'antecedent_skus'          => $antecedent_skus,

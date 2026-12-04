@@ -224,6 +224,20 @@ final class JobRepository {
 	}
 
 	/**
+	 * True when the most recent run (of any status) failed. The screens
+	 * keep showing the run before it, and say so.
+	 */
+	public function latest_run_failed(): bool {
+		$status = $this->wpdb->get_var(
+			$this->wpdb->prepare(
+				'SELECT status FROM %i ORDER BY job_id DESC LIMIT 1',
+				$this->table()
+			)
+		);
+		return self::STATUS_FAILED === (string) $status;
+	}
+
+	/**
 	 * True when at least one mining job has finished successfully. Used by
 	 * the admin empty-state to distinguish "no job has run yet" from "a job
 	 * ran but surfaced none of this", mirroring the BigCommerce

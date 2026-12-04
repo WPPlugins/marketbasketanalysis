@@ -39,18 +39,17 @@ defined( 'ABSPATH' ) || exit;
  *   volume_breaks    Quantity / tiered price on the SOURCE product. Each
  *                    tier is { min_qty, discount_pct }. WooCommerce core
  *                    has no native quantity-break primitive (that lives in
- *                    paid extensions), so the tier table is copy at the
- *                    block layer and the shopper adds the chosen quantity
- *                    of the source SKU. Pair with a coupon for the price
- *                    to drop at checkout, same contract as the legacy
- *                    discount copy.
+ *                    paid extensions), so the block shows the tier table,
+ *                    the shopper adds the chosen quantity of the source
+ *                    SKU, and Storefront\BundleBuilderDiscount charges
+ *                    the tier the cart reaches.
  *
  *   bogo             Buy X get Y. Buying `buy_qty` of the source product
  *                    grants `get_qty` of a gift product at `get_discount`
  *                    percent off. The gift line is auto-added alongside
  *                    the source. Native Woo has no BOGO primitive in core;
- *                    implemented in our layer (copy + auto-add), pair with
- *                    a coupon for the discount to apply at checkout.
+ *                    implemented in our layer (auto-add, with the gift
+ *                    discount charged by Storefront\BundleBuilderDiscount).
  *
  *   virtual          Virtual bundle / grouped render. Groups existing
  *                    products as one bundle card and adds them all in a

@@ -45,10 +45,12 @@ final class PerformancePage {
 	}
 
 	public function register_menu(): void {
+		// The Results row of the five-entry menu; ordering is handled
+		// centrally by AdminMenu::relocate_mbawoo_submenu() at priority 9999.
 		add_submenu_page(
 			AdminMenu::PARENT,
-			__( 'MBA: Bundle Performance', 'marketbasketanalysis' ),
-			__( 'MBA: Bundle Performance', 'marketbasketanalysis' ),
+			__( 'MBA: Results', 'marketbasketanalysis' ),
+			__( 'MBA: Results', 'marketbasketanalysis' ),
 			AdminMenu::CAPABILITY,
 			self::SLUG,
 			array( $this, 'render' )
@@ -74,7 +76,7 @@ final class PerformancePage {
 		echo '<div class="wrap" style="' . esc_attr( AdminLayout::wrap_style() ) . '">';
 
 		echo '<div style="display:flex;align-items:baseline;justify-content:space-between;gap:1em;flex-wrap:wrap;">';
-		echo '<h1 style="margin:0;">' . esc_html__( 'MBA: Bundle Performance', 'marketbasketanalysis' ) . '</h1>';
+		echo '<h1 style="margin:0;">' . esc_html__( 'MBA: Results', 'marketbasketanalysis' ) . '</h1>';
 		echo wp_kses( Help::link( Help::CAMPAIGN_INSIGHTS, __( 'How these metrics work', 'marketbasketanalysis' ) ), Kses::allowed() );
 		echo '</div>';
 
@@ -83,10 +85,18 @@ final class PerformancePage {
 			esc_html(
 				sprintf(
 					/* translators: %d: number of days in the reporting window. */
-					__( 'How the bundles you pushed perform over the last %d days. Every number traces back to a real attributed order or your store sales history.', 'marketbasketanalysis' ),
+					__( 'How the bundles you pushed perform over the last %d days. Orders, units, revenue and profit come from orders attributed to each bundle.', 'marketbasketanalysis' ),
 					$window_days
 				)
 			)
+		);
+
+		// The detailed attribution reports (per recommendation surface, with
+		// CSV and JSON export) are a hidden page reached from here.
+		printf(
+			'<p style="margin:0 0 1.5em;"><a class="button" href="%1$s">%2$s</a></p>',
+			esc_url( admin_url( 'admin.php?page=' . ReportsPage::SLUG ) ),
+			esc_html__( 'Detailed reports and CSV export', 'marketbasketanalysis' )
 		);
 
 		if ( ! $has_bundles ) {
@@ -102,10 +112,11 @@ final class PerformancePage {
 	}
 
 	/**
-	 * Summary cards: top performer, attributed revenue, estimated profit,
+	 * Summary cards: top performer, attributed revenue, profit (labelled an
+	 * estimate when it does not rest on real cost),
 	 * bundles live, average attach rate.
 	 *
-	 * @param array{total_revenue:float, total_profit:float, average_attach_rate:?float, top_performer: array{name:string, revenue:float}|null} $summary
+	 * @param array{total_revenue:float, total_profit:float, profit_is_estimate:bool, average_attach_rate:?float, top_performer: array{name:string, revenue:float}|null} $summary
 	 */
 	private function render_summary_cards( array $summary, string $currency, int $bundles_live ): void {
 		$top = $summary['top_performer'];
@@ -132,10 +143,13 @@ final class PerformancePage {
 				number_format_i18n( $bundles_live )
 			)
 		);
+		$estimate = (bool) $summary['profit_is_estimate'];
 		$this->render_card(
-			__( 'Estimated profit', 'marketbasketanalysis' ),
+			$estimate ? __( 'Estimated profit', 'marketbasketanalysis' ) : __( 'Attributed profit', 'marketbasketanalysis' ),
 			$this->money( (float) $summary['total_profit'], $currency ),
-			__( 'Attributed revenue times your margin estimate', 'marketbasketanalysis' )
+			$estimate
+				? self::estimate_note()
+				: __( 'Attributed revenue less the cost set on your products.', 'marketbasketanalysis' )
 		);
 		$this->render_card(
 			__( 'Bundles live', 'marketbasketanalysis' ),
@@ -154,7 +168,7 @@ final class PerformancePage {
 	/**
 	 * Per-bundle breakdown table.
 	 *
-	 * @param array<int, array{name:string, status:string, orders:int, units:int, revenue:float, estimated_profit:float, last_sold:?string, attach_rate:?float, trend_percent:?float}> $bundles
+	 * @param array<int, array{name:string, status:string, orders:int, units:int, revenue:float, estimated_profit:float, profit_basis:string, last_sold:?string, attach_rate:?float, trend_percent:?float}> $bundles
 	 */
 	private function render_bundle_table( array $bundles, string $currency ): void {
 		echo '<h2>' . esc_html__( 'Per-bundle breakdown', 'marketbasketanalysis' ) . '</h2>';
@@ -169,6 +183,7 @@ final class PerformancePage {
 		echo '<th style="text-align:right;">' . esc_html__( 'Trend', 'marketbasketanalysis' ) . '</th>';
 		echo '</tr></thead><tbody>';
 
+		$has_estimate = false;
 		foreach ( $bundles as $bundle ) {
 			$status_label = $bundle['status'] === \MarketBasketAnalysis\WooCommerce\Service\Mining\BundleProposalService::STATUS_ENABLED
 				? __( 'Bundle enabled', 'marketbasketanalysis' )
@@ -189,7 +204,12 @@ final class PerformancePage {
 			echo '<td style="text-align:right;">' . esc_html( number_format_i18n( (int) $bundle['orders'] ) ) . '</td>';
 			echo '<td style="text-align:right;">' . esc_html( number_format_i18n( (int) $bundle['units'] ) ) . '</td>';
 			echo '<td style="text-align:right;"><strong>' . esc_html( $this->money( (float) $bundle['revenue'], $currency ) ) . '</strong></td>';
-			echo '<td style="text-align:right;">' . esc_html( $this->money( (float) $bundle['estimated_profit'], $currency ) ) . '</td>';
+			echo '<td style="text-align:right;">' . esc_html( $this->money( (float) $bundle['estimated_profit'], $currency ) );
+			if ( $bundle['profit_basis'] !== BundlePerformance::BASIS_COST ) {
+				$has_estimate = true;
+				echo '<div style="color:#646970;font-size:12px;margin-top:2px;">' . esc_html__( 'Estimate, no cost set', 'marketbasketanalysis' ) . '</div>';
+			}
+			echo '</td>';
 			echo '<td style="text-align:right;">' . esc_html( $this->percent_nullable( $bundle['attach_rate'] ) ) . '</td>';
 			echo '<td style="text-align:right;">';
 			$this->render_trend( $bundle['trend_percent'] );
@@ -200,8 +220,25 @@ final class PerformancePage {
 		echo '</tbody></table>';
 
 		echo '<p class="description" style="margin-top:0.75em;max-width:60em;">'
-			. esc_html__( 'Profit estimates apply your store margin proxy to attributed revenue. Attach rate is the share of orders for a bundle anchor that pulled the whole bundle, and trend compares this period with the one before it.', 'marketbasketanalysis' )
+			. esc_html__( 'Profit is attributed revenue less the cost set on your products.', 'marketbasketanalysis' )
+			. ( $has_estimate ? ' ' . esc_html( self::estimate_note() ) : '' )
+			. ' '
+			. esc_html__( 'Orders, units and revenue count only orders attributed to the bundle; units are the bundle products in those orders.', 'marketbasketanalysis' )
+			. ' '
+			. esc_html__( 'Attach rate is the share of orders for a bundle anchor that pulled the whole bundle, and trend compares this period with the one before it.', 'marketbasketanalysis' )
 			. '</p>';
+	}
+
+	/**
+	 * Plain-words note for a profit figure that does not rest on real cost
+	 * for every product. Shared with Home so both screens say the same thing.
+	 */
+	public static function estimate_note(): string {
+		return sprintf(
+			/* translators: %s: the assumed margin as a whole percent, for example 40. */
+			__( 'This is an estimate. A bundle with a product that has no cost set uses an assumed margin (%s%% of revenue when nothing else is known) in place of real cost. Add Cost of Goods Sold to those products to see real profit.', 'marketbasketanalysis' ),
+			number_format_i18n( BundlePerformance::DEFAULT_MARGIN_FRACTION * 100 )
+		);
 	}
 
 	/** Render one summary metric card. */
@@ -243,7 +280,7 @@ final class PerformancePage {
 		echo '<div class="card" style="margin:0;padding:2em 1.5em;max-width:none;text-align:center;">';
 		echo '<h2 style="margin:0 0 0.5em;">' . esc_html__( 'No bundles live yet', 'marketbasketanalysis' ) . '</h2>';
 		echo '<p style="margin:0 auto;max-width:36em;color:#646970;">'
-			. esc_html__( 'Push a bundle to start tracking performance. Promote an opportunity on the Opportunities page, approve it in the Bundle proposals queue, and its orders, revenue, and profit show up here as shoppers buy it.', 'marketbasketanalysis' )
+			. esc_html__( 'Push a bundle to start tracking performance. Choose Create bundle on the Opportunities page, approve it on the Bundles page, and its orders, revenue, and profit show up here as shoppers buy it.', 'marketbasketanalysis' )
 			. '</p>';
 		echo '<p style="margin-top:1.25em;">';
 		printf(
@@ -251,7 +288,7 @@ final class PerformancePage {
 			esc_url( admin_url( 'admin.php?page=' . OpportunitiesPage::SLUG ) ),
 			esc_html__( 'Go to Opportunities', 'marketbasketanalysis' ),
 			esc_url( admin_url( 'admin.php?page=' . BundleProposalsPage::SLUG ) ),
-			esc_html__( 'Review bundle proposals', 'marketbasketanalysis' )
+			esc_html__( 'Go to Bundles', 'marketbasketanalysis' )
 		);
 		echo '</p>';
 		echo '</div>';

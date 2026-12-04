@@ -19,6 +19,7 @@ declare(strict_types=1);
 
 namespace MarketBasketAnalysis\WooCommerce\Cron;
 
+use MarketBasketAnalysis\WooCommerce\FeatureFlags;
 use MarketBasketAnalysis\WooCommerce\Observability\Sentry;
 use MarketBasketAnalysis\WooCommerce\Repository\AgentApprovalRepository;
 use MarketBasketAnalysis\WooCommerce\Service\Agent\AutonomousAgent;
@@ -71,6 +72,9 @@ final class AgentScheduler {
 	 * web path).
 	 */
 	public function run(): void {
+		if ( ! FeatureFlags::autonomous_agent_enabled() ) {
+			return;
+		}
 		global $wpdb;
 		if ( ! $wpdb ) {
 			return;

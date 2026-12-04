@@ -62,7 +62,9 @@ final class Plugin {
 			( new \MarketBasketAnalysis\WooCommerce\Admin\DiagnosticsPage() )->register_hooks();
 			// Substitutions grid: per-row + bulk Dismiss / Restore /
 			// Export CSV, mirroring the Opportunities selection pattern.
-			( new \MarketBasketAnalysis\WooCommerce\Admin\SubstitutionsPage() )->register_hooks();
+			if ( FeatureFlags::substitutions_enabled() ) {
+				( new \MarketBasketAnalysis\WooCommerce\Admin\SubstitutionsPage() )->register_hooks();
+			}
 			// Attribution + value reporting: the Reports surface with four
 			// report types (executive / pipeline / margin / window) backed
 			// by ReportBuilder, plus JSON / CSV / print-PDF exports through a
@@ -76,27 +78,37 @@ final class Plugin {
 			// hidden admin page (null parent, like OnboardingHub) so it is a
 			// click target, never a nav tab.
 			( new \MarketBasketAnalysis\WooCommerce\Admin\ReportMetricPage() )->register_hooks();
-			( new \MarketBasketAnalysis\WooCommerce\Admin\WeeklyPlanPage() )->register_hooks();
+			if ( FeatureFlags::weekly_plan_page_enabled() ) {
+				( new \MarketBasketAnalysis\WooCommerce\Admin\WeeklyPlanPage() )->register_hooks();
+			}
 			// AI assistant chat: an admin page + a synchronous admin-ajax
 			// "send" over Service\Chat\Orchestrator. Gated on the merchant
 			// BYO LLM key (degrades to a "connect your AI key" state) and
 			// bounded per-shop by the tier-aware Chat\BudgetGuard. WooCommerce
 			// port of the Magento Chat admin (Index/Send/Poll).
-			( new \MarketBasketAnalysis\WooCommerce\Admin\ChatPage() )->register_hooks();
-			( new \MarketBasketAnalysis\WooCommerce\Admin\ForecastsPage() )->register_hooks();
-			( new \MarketBasketAnalysis\WooCommerce\Admin\FeedsPage() )->register_hooks();
+			if ( FeatureFlags::chat_enabled() ) {
+				( new \MarketBasketAnalysis\WooCommerce\Admin\ChatPage() )->register_hooks();
+			}
+			if ( FeatureFlags::forecasts_enabled() ) {
+				( new \MarketBasketAnalysis\WooCommerce\Admin\ForecastsPage() )->register_hooks();
+			}
+			if ( FeatureFlags::feeds_enabled() ) {
+				( new \MarketBasketAnalysis\WooCommerce\Admin\FeedsPage() )->register_hooks();
+			}
 			( new \MarketBasketAnalysis\WooCommerce\Admin\SettingsPage() )->register_hooks();
 			// Resumable, skippable setup hub (mbawoo-onboarding). Registers a
 			// hidden admin page + the set-step / skip-step / set-ai-engine /
-			// dismiss / complete admin-post handlers. The Overview page
-			// (AdminMenu::render_overview) drives the first-visit redirect
-			// to it + the "Finish setup" banner; the old non-resumable
-			// OnboardingQuickStart panel is no longer rendered.
+			// dismiss / complete admin-post handlers. Home
+			// (AdminMenu::render_overview) never redirects to it: it shows a
+			// short first-run guide that links here until setup is complete,
+			// and Settings links here after that.
 			( new \MarketBasketAnalysis\WooCommerce\Admin\OnboardingHub( $GLOBALS['wpdb'] ) )->register_hooks();
 			// Experiments product: merchant-run A/B tests with the FBT
 			// recommendation widget wired end to end (control suppresses,
 			// treatment shows mined recs) + a lift dashboard.
-			( new \MarketBasketAnalysis\WooCommerce\Admin\ExperimentsPage() )->register_hooks();
+			if ( FeatureFlags::experiments_enabled() ) {
+				( new \MarketBasketAnalysis\WooCommerce\Admin\ExperimentsPage() )->register_hooks();
+			}
 			// Bundle performance dashboard: per-pushed-bundle orders / units /
 			// revenue / profit / attach-rate / trend, aggregated from the
 			// wp_mbawoo_reports_attributed_order table + the wc_order_product_lookup
@@ -104,7 +116,9 @@ final class Plugin {
 			// BigCommerce /app/performance route.
 			( new \MarketBasketAnalysis\WooCommerce\Admin\PerformancePage() )->register_hooks();
 			// Tier 1 — autonomous merchandising agent approval queue.
-			( new \MarketBasketAnalysis\WooCommerce\Admin\AgentApprovalQueuePage() )->register_hooks();
+			if ( FeatureFlags::autonomous_agent_enabled() ) {
+				( new \MarketBasketAnalysis\WooCommerce\Admin\AgentApprovalQueuePage() )->register_hooks();
+			}
 			// PDP rationale operations parity (#12 Phase 2A/2B), mirroring the
 			// BigCommerce app.rationale-queue + app.rationale-analytics routes.
 			// The Queue page is the merchant approval surface over cached
@@ -121,8 +135,12 @@ final class Plugin {
 			// WooCommerce has no native multi-storefront concept, so the
 			// channels schema / columns are not built; only the admin reporting
 			// wiring ships here.
-			( new \MarketBasketAnalysis\WooCommerce\Admin\RationaleQueuePage() )->register_hooks();
-			( new \MarketBasketAnalysis\WooCommerce\Admin\RationaleAnalyticsPage() )->register_hooks();
+			if ( FeatureFlags::rationale_queue_enabled() ) {
+				( new \MarketBasketAnalysis\WooCommerce\Admin\RationaleQueuePage() )->register_hooks();
+			}
+			if ( FeatureFlags::rationale_analytics_enabled() ) {
+				( new \MarketBasketAnalysis\WooCommerce\Admin\RationaleAnalyticsPage() )->register_hooks();
+			}
 				// Bundle proposals: the persisted proposal + approval pipeline.
 				// A mining run seeds a pending proposal per promoted bundle
 				// opportunity; this page lets the merchant approve / reject /
@@ -133,18 +151,26 @@ final class Plugin {
 			// Tier 1 — paid API key admin (extends mbawoo_api_keys).
 			( new \MarketBasketAnalysis\WooCommerce\Admin\ApiKeyAdminPage() )->register_hooks();
 			// In-app feature request form (emails the MBA team).
-			( new \MarketBasketAnalysis\WooCommerce\Admin\FeatureRequestPage() )->register_hooks();
+			if ( FeatureFlags::feature_request_enabled() ) {
+				( new \MarketBasketAnalysis\WooCommerce\Admin\FeatureRequestPage() )->register_hooks();
+			}
 			// Tier 2 — Catalog enrichment workspace.
-			( new \MarketBasketAnalysis\WooCommerce\Admin\CatalogEnrichmentPage() )->register_hooks();
+			if ( FeatureFlags::catalog_tools_enabled() ) {
+				( new \MarketBasketAnalysis\WooCommerce\Admin\CatalogEnrichmentPage() )->register_hooks();
+			}
 			// Tier 2 — Real-time personalization admin dashboard: DEFERRED. The service
 			// layer (Service\Personalization\*) exists, but Admin\PersonalizationPage was
 			// never built — instantiating it fatally crashed the plugin ("class not found")
 			// on every admin page load. Re-add this line once the page class exists.
 			// Tier 3 — Subscription intelligence (gracefully no-ops without WC Subscriptions).
-			( new \MarketBasketAnalysis\WooCommerce\Admin\SubscriptionInsightsPage() )->register_hooks();
+			if ( FeatureFlags::insights_extras_enabled() ) {
+				( new \MarketBasketAnalysis\WooCommerce\Admin\SubscriptionInsightsPage() )->register_hooks();
+			}
 			// Tier 2/3 — Notion connector admin page (ships in every build:
 			// NotionPageSync really syncs to Notion).
-			( new \MarketBasketAnalysis\WooCommerce\Admin\NotionIntegrationPage() )->register_hooks();
+			if ( FeatureFlags::integrations_enabled() ) {
+				( new \MarketBasketAnalysis\WooCommerce\Admin\NotionIntegrationPage() )->register_hooks();
+			}
 			// Shopify-parity surfaces ported to WooCommerce:
 			//  - Catalog hygiene: scanner + fix-apply page (reuses the
 			//    archive_dead_sku / merge_duplicate / set_inventory_threshold
@@ -152,9 +178,15 @@ final class Plugin {
 			//  - Hosted mining (full build): read-only HUI job telemetry.
 			//  - Returns insights: per-product return-rate rollup.
 			//  - Drift alerts: local-vs-hosted divergence list.
-			( new \MarketBasketAnalysis\WooCommerce\Admin\CatalogHygienePage() )->register_hooks();
-			( new \MarketBasketAnalysis\WooCommerce\Admin\ReturnsInsightsPage() )->register_hooks();
-			( new \MarketBasketAnalysis\WooCommerce\Admin\DriftAlertsPage() )->register_hooks();
+			if ( FeatureFlags::catalog_tools_enabled() ) {
+				( new \MarketBasketAnalysis\WooCommerce\Admin\CatalogHygienePage() )->register_hooks();
+			}
+			if ( FeatureFlags::insights_extras_enabled() ) {
+				( new \MarketBasketAnalysis\WooCommerce\Admin\ReturnsInsightsPage() )->register_hooks();
+			}
+			if ( FeatureFlags::drift_alerts_enabled() ) {
+				( new \MarketBasketAnalysis\WooCommerce\Admin\DriftAlertsPage() )->register_hooks();
+			}
 		}
 
 		// Mining telemetry writers. Registered outside the admin block so
@@ -164,11 +196,16 @@ final class Plugin {
 		// drift-report row (feeding both the Drift alerts and Hosted mining
 		// pages). HostedHuiTelemetry listens on mbawoo_hosted_hui_mined and
 		// records a hosted job + compute-usage row per run.
-		( new \MarketBasketAnalysis\WooCommerce\Service\Mining\DriftReportRecorder( $GLOBALS['wpdb'] ) )->register_hooks();
+		if ( FeatureFlags::drift_alerts_enabled() ) {
+			( new \MarketBasketAnalysis\WooCommerce\Service\Mining\DriftReportRecorder( $GLOBALS['wpdb'] ) )->register_hooks();
+		}
 
 		// Public / storefront surface — shortcode + Gutenberg block.
 		( new \MarketBasketAnalysis\WooCommerce\Frontend\FbtShortcode() )->register_hooks();
 		( new \MarketBasketAnalysis\WooCommerce\Frontend\FbtBlock() )->register_hooks();
+		// One-click product-page placement of the same widget. Opt-in:
+		// prints nothing until the merchant switches it on.
+		( new \MarketBasketAnalysis\WooCommerce\Frontend\FbtAutoPlacement() )->register_hooks();
 		( new \MarketBasketAnalysis\WooCommerce\Frontend\BundleBuilderShortcode() )->register_hooks();
 		( new \MarketBasketAnalysis\WooCommerce\Frontend\BundleBuilderBlock() )->register_hooks();
 
@@ -180,6 +217,11 @@ final class Plugin {
 		// when a proposal is enabled / disabled from the Bundle Proposals page;
 		// this only reads the active-coupon registry on the cart-calculate hook.
 		( new \MarketBasketAnalysis\WooCommerce\Storefront\BundleCouponAutoApply() )->register_hooks();
+
+		// The bundle builder block's discount: the block posts what the
+		// shopper picked, and the cart charges the same discount the block
+		// shows (as a negative fee), priced server-side from saved settings.
+		( new \MarketBasketAnalysis\WooCommerce\Storefront\BundleBuilderDiscount() )->register_hooks();
 
 		// REST API surface for agents + custom backends. Registers
 		// /wp-json/marketbasketanalysis/v1/recommendations and
@@ -209,26 +251,35 @@ final class Plugin {
 		( new \MarketBasketAnalysis\WooCommerce\Rest\RationaleController() )->register_hooks();
 
 		// Bundle inventory forecast endpoint (#19 Phase 3).
-		( new \MarketBasketAnalysis\WooCommerce\Rest\ForecastController() )->register_hooks();
+		if ( FeatureFlags::forecasts_enabled() ) {
+			( new \MarketBasketAnalysis\WooCommerce\Rest\ForecastController() )->register_hooks();
+		}
 
 
 		// Experiments product (fbt_recs surface). Storefront impression
 		// beacon + order-to-impression conversion attribution. The split
 		// itself is applied inside Frontend\FbtShortcode at render time;
 		// these two surfaces own the measurement plumbing.
-		( new \MarketBasketAnalysis\WooCommerce\Rest\ExperimentImpressionController() )->register_hooks();
-		( new \MarketBasketAnalysis\WooCommerce\Service\Experiment\Conversion( $GLOBALS['wpdb'] ) )->register_hooks();
+		if ( FeatureFlags::experiments_enabled() ) {
+			( new \MarketBasketAnalysis\WooCommerce\Rest\ExperimentImpressionController() )->register_hooks();
+		}
+		if ( FeatureFlags::experiments_enabled() ) {
+			( new \MarketBasketAnalysis\WooCommerce\Service\Experiment\Conversion( $GLOBALS['wpdb'] ) )->register_hooks();
+		}
 
 		// Post-purchase upsell: also listens on woocommerce_thankyou
 		// (priority 20, after the order summary) and renders 1-3 add-on
 		// recommendations for the just-placed order, each with a
 		// one-click add-to-cart CTA. Reads the same scored
 		// recommendation source as the PDP "Frequently bought together"
-		// widget (Frontend\RecommendationsResolver). Free-tier surface,
-		// gated only on the mbawoo_post_purchase_enabled toggle; renders
-		// nothing when disabled, when there are no completed mining
-		// jobs, or when every candidate was already on the order.
-		( new \MarketBasketAnalysis\WooCommerce\Storefront\PostPurchaseRenderer() )->register_hooks();
+		// widget (Frontend\RecommendationsResolver), limited to order-based
+		// pairs at or above the evidence floor. Opt-in per store: renders
+		// nothing until the merchant switches it on in Settings (off by
+		// default), when there are no completed mining jobs, or when
+		// every candidate was already on the order.
+		if ( FeatureFlags::post_purchase_enabled() ) {
+			( new \MarketBasketAnalysis\WooCommerce\Storefront\PostPurchaseRenderer() )->register_hooks();
+		}
 
 			// Slide-out cart drawer (storefront). Opt-in mini-cart on
 			// cart-bearing pages with a free-shipping / AOV progress bar
@@ -255,7 +306,9 @@ final class Plugin {
 		// was never built — instantiating it fatally crashed boot. Re-add once the class exists.
 
 		// Tier 2/3 — Notion / Salesforce / HubSpot OAuth + webhook routes.
-		( new \MarketBasketAnalysis\WooCommerce\Rest\ConnectorIntegrationController() )->register_hooks();
+		if ( FeatureFlags::integrations_enabled() ) {
+			( new \MarketBasketAnalysis\WooCommerce\Rest\ConnectorIntegrationController() )->register_hooks();
+		}
 
 		// Theme template tags (procedural functions). Loaded once at
 		// boot so theme files can call them from any context.
@@ -268,20 +321,26 @@ final class Plugin {
 		// Tier 1 — autonomous merchandising agent cron scheduler.
 		// Registers mbawoo_reports_agent_tick on the configured recurrence;
 		// the handler instantiates the agent + drains a planner pass.
-		( new \MarketBasketAnalysis\WooCommerce\Cron\AgentScheduler() )->register_hooks();
+		if ( FeatureFlags::autonomous_agent_enabled() ) {
+			( new \MarketBasketAnalysis\WooCommerce\Cron\AgentScheduler() )->register_hooks();
+		}
 
 		// Tier 2/3 — hourly Notion page sync (the four MBA pages get
 		// their bodies replaced from the latest cached weekly plan /
 		// forecast / rationale rows). Skips silently if Notion isn't
 		// connected for the store.
-		( new \MarketBasketAnalysis\WooCommerce\Cron\NotionPageSync() )->register_hooks();
+		if ( FeatureFlags::integrations_enabled() ) {
+			( new \MarketBasketAnalysis\WooCommerce\Cron\NotionPageSync() )->register_hooks();
+		}
 
 		// Tier 2 — scheduled catalog enrichment scan. Daily tick that ranks
 		// thin listings into the enrichment review queue as pending
 		// suggestions. Opt-in (mbawoo_enrichment_scan_enabled) and
 		// BYO-key-required; self-schedules / unschedules to match the opt-in,
 		// the same runtime-adaptive pattern AgentScheduler uses.
-		( new \MarketBasketAnalysis\WooCommerce\Cron\EnrichmentScanCron() )->register_hooks();
+		if ( FeatureFlags::catalog_tools_enabled() ) {
+			( new \MarketBasketAnalysis\WooCommerce\Cron\EnrichmentScanCron() )->register_hooks();
+		}
 
 		// Background mining runner. Registered on EVERY request context
 		// (not just admin) because the out-of-band job dispatched by the

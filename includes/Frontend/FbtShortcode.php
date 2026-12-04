@@ -15,6 +15,7 @@ declare(strict_types=1);
 
 namespace MarketBasketAnalysis\WooCommerce\Frontend;
 
+use MarketBasketAnalysis\WooCommerce\FeatureFlags;
 use MarketBasketAnalysis\WooCommerce\Rest\ExperimentImpressionController;
 use MarketBasketAnalysis\WooCommerce\Service\Experiment\Catalog;
 use MarketBasketAnalysis\WooCommerce\Service\Experiment\Conversion;
@@ -34,6 +35,85 @@ final class FbtShortcode {
 		// Register (not enqueue) the beacon up front so render() can
 		// localize + enqueue it only on pages the widget actually shows.
 		add_action( 'wp_enqueue_scripts', array( $this, 'register_beacon' ) );
+		// The widget's "Add all to cart" form. wp_loaded at priority 20 is
+		// where WooCommerce runs its own add-to-cart form handler: the cart
+		// and session are loaded and no output has started.
+		add_action( 'wp_loaded', array( $this, 'handle_add_all' ), 20 );
+	}
+
+	/** Form field carrying the product ids of the combined add-to-cart. */
+	public const ADD_ALL_FIELD = 'mbawoo_fbt_add_all';
+
+	/** Most products one combined add accepts (the widget shows up to 6). */
+	private const ADD_ALL_MAX = 6;
+
+	/**
+	 * Clean the posted product ids of a combined add: positive, unique,
+	 * capped at the most the widget can show. Pure.
+	 *
+	 * @param mixed $raw The posted field (an array of ids).
+	 * @return int[]
+	 */
+	public static function add_all_ids( $raw ): array {
+		$ids = array();
+		foreach ( is_array( $raw ) ? $raw : array() as $value ) {
+			$id = is_scalar( $value ) ? (int) $value : 0;
+			if ( $id > 0 ) {
+				$ids[ $id ] = $id;
+			}
+		}
+		return array_slice( array_values( $ids ), 0, self::ADD_ALL_MAX );
+	}
+
+	/**
+	 * Whether a product can go into the cart with one click and no choices:
+	 * a visible, purchasable, in-stock simple product. The combined button
+	 * covers exactly these; a product that needs options keeps its own
+	 * button, which leads to its page.
+	 */
+	public static function is_one_click( \WC_Product $product ): bool {
+		return $product->is_type( 'simple' )
+			&& $product->is_visible()
+			&& $product->is_purchasable()
+			&& $product->is_in_stock();
+	}
+
+	/**
+	 * Add every product of the widget's "Add all to cart" form to the cart
+	 * in one request, then send the shopper where WooCommerce sends them
+	 * after any add (the cart, or back to the page with the "added" notice).
+	 */
+	public function handle_add_all(): void {
+		// phpcs:disable WordPress.Security.NonceVerification.Missing -- public storefront add-to-cart, nonce-free like WooCommerce's own add-to-cart form so it works on cached pages; it only adds publicly purchasable products to the visitor's own cart.
+		if ( ! isset( $_POST[ self::ADD_ALL_FIELD ] ) ) {
+			return;
+		}
+		$ids = self::add_all_ids( array_map( 'absint', (array) wp_unslash( $_POST[ self::ADD_ALL_FIELD ] ) ) );
+		// phpcs:enable WordPress.Security.NonceVerification.Missing
+		if ( $ids === array() || ! function_exists( 'WC' ) || ! WC()->cart instanceof \WC_Cart ) {
+			return;
+		}
+
+		$added = array();
+		foreach ( $ids as $id ) {
+			$product = wc_get_product( $id );
+			if ( ! $product instanceof \WC_Product || ! self::is_one_click( $product ) ) {
+				continue;
+			}
+			if ( WC()->cart->add_to_cart( $id, 1 ) !== false ) {
+				$added[ $id ] = 1;
+			}
+		}
+		if ( $added === array() ) {
+			return;
+		}
+
+		wc_add_to_cart_message( $added, true );
+		$target = 'yes' === get_option( 'woocommerce_cart_redirect_after_add' )
+			? wc_get_cart_url()
+			: wp_get_referer();
+		wp_safe_redirect( is_string( $target ) && $target !== '' ? $target : wc_get_cart_url() );
+		exit;
 	}
 
 	/**
@@ -125,6 +205,13 @@ final class FbtShortcode {
 			return '';
 		}
 
+		// One widget per product page: when the one-click product-page
+		// placement is on and the widget is already printed for this
+		// product, a block or shortcode further down prints nothing.
+		if ( FbtAutoPlacement::is_enabled() && FbtAutoPlacement::was_rendered( $product_id ) ) {
+			return '';
+		}
+
 		$limit = max( 1, min( 6, (int) $atts['limit'] ) );
 
 		global $wpdb;
@@ -141,7 +228,11 @@ final class FbtShortcode {
 		// (pre-experiment behavior). The arm + impression are computed /
 		// recorded server-side via the beacon so the browser can never
 		// flip arms. See Service\Experiment\Experiment::assign_arm.
-		$experiment = ( new Experiment( $wpdb ) )->get_running( Catalog::SURFACE_FBT_RECS );
+		// Off behind EXPERIMENTS_ENABLED: no split, every shopper sees the
+		// widget and no beacon is sent.
+		$experiment = FeatureFlags::experiments_enabled()
+			? ( new Experiment( $wpdb ) )->get_running( Catalog::SURFACE_FBT_RECS )
+			: null;
 		$session_id = '';
 		if ( null !== $experiment ) {
 			$session_id = $this->resolve_session_id();
@@ -204,6 +295,9 @@ final class FbtShortcode {
 			$this->enqueue_beacon( $product_id, $session_id, $recommended_ids );
 		}
 
+		if ( $markup !== '' ) {
+			FbtAutoPlacement::mark_rendered( $product_id );
+		}
 		return $markup;
 	}
 

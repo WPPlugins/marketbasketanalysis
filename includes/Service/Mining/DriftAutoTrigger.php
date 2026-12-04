@@ -27,6 +27,8 @@ declare(strict_types=1);
 
 namespace MarketBasketAnalysis\WooCommerce\Service\Mining;
 
+use MarketBasketAnalysis\WooCommerce\FeatureFlags;
+
 defined( 'ABSPATH' ) || exit;
 
 final class DriftAutoTrigger {
@@ -100,6 +102,12 @@ final class DriftAutoTrigger {
 		array $hosted_result,
 		?int $now = null
 	): array {
+		if ( ! FeatureFlags::drift_alerts_enabled() ) {
+			return array(
+				'recorded' => false,
+				'alerted'  => false,
+			);
+		}
 		$now ??= time();
 
 		$last = $this->last_run_at( $site_key );

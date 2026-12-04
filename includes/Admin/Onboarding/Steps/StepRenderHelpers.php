@@ -4,8 +4,8 @@
  *
  * The pieces every step body reuses: callouts, CTA buttons, the in-hub mining
  * run affordance, the review value-loop blocks (top opportunities, first
- * attributed proof, taste-of-pro, catalog-enrichment teaser), the explore-more
- * discovery list, the LLM-key walkthrough, and money formatting. Extracted out
+ * attributed proof, taste-of-pro, catalog-enrichment teaser),
+ * the LLM-key walkthrough, and money formatting. Extracted out
  * of the old OnboardingHub monolith so each StepRenderer stays focused on its
  * own copy + flow and reads these through one helper.
  *
@@ -23,15 +23,12 @@ declare(strict_types=1);
 namespace MarketBasketAnalysis\WooCommerce\Admin\Onboarding\Steps;
 
 use MarketBasketAnalysis\WooCommerce\Admin\AdminAssets;
-use MarketBasketAnalysis\WooCommerce\Admin\ApiKeyAdminPage;
 use MarketBasketAnalysis\WooCommerce\Admin\CatalogEnrichmentPage;
-use MarketBasketAnalysis\WooCommerce\Admin\ExperimentsPage;
 use MarketBasketAnalysis\WooCommerce\Admin\Help;
 use MarketBasketAnalysis\WooCommerce\Admin\Kses;
 use MarketBasketAnalysis\WooCommerce\Admin\Onboarding\ResultsMetrics;
 use MarketBasketAnalysis\WooCommerce\Admin\Onboarding\StoreMetrics;
-use MarketBasketAnalysis\WooCommerce\Admin\SettingsPage;
-use MarketBasketAnalysis\WooCommerce\Admin\WeeklyPlanPage;
+use MarketBasketAnalysis\WooCommerce\FeatureFlags;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -124,7 +121,7 @@ final class StepRenderHelpers {
 	 *
 	 * @param array{
 	 *   run_label:string, running_label:string, done_label:string, jobs_url:string,
-	 *   engine?:string, autostart?:bool, run_complete?:bool, metrics?:?StoreMetrics
+	 *   engine?:string, autostart?:bool, run_complete?:bool, no_cost?:bool, metrics?:?StoreMetrics
 	 * } $args run_label/running_label = button text; done_label = success line;
 	 *         jobs_url = out-of-band fallback; engine (optional) rides the run POST
 	 *         (whitelisted server-side) so a step can run ai_catalog without
@@ -184,17 +181,33 @@ final class StepRenderHelpers {
 			'<div class="mbawoo-run-activity"%s style="display:flex;flex-wrap:wrap;gap:1.1em;align-items:stretch;margin:1em 0 0;">',
 			esc_attr( $activity_open ? '' : ' hidden' )
 		);
-		echo '<div style="flex:1 1 320px;min-width:0;">';
-		$this->live_activity_card();
-		echo '</div>';
 		echo '<div style="flex:1 1 280px;min-width:0;">';
 		$this->while_you_wait_carousel();
 		echo '</div>';
+		// Everything internal (the run's event feed, with its engine names
+		// and counts) sits behind one disclosure, closed by default.
+		echo '<details class="mbawoo-run-technical" style="flex:1 1 100%;min-width:0;">';
+		echo '<summary style="cursor:pointer;color:#2271b1;font-size:13px;">' . esc_html__( 'Show technical details', 'marketbasketanalysis' ) . '</summary>';
+		echo '<div style="margin-top:0.6em;">';
+		$this->live_activity_card();
+		echo '</div>';
+		echo '</details>';
 		echo '</div>';
 
 		printf(
 			'<p class="mbawoo-run-done" hidden style="display:inline-block;margin:0.75em 0 0;padding:0.35em 0.6em;background:#e3f0e6;color:#0a6c2c;border-radius:4px;font-size:0.9em;">&#10003; %s</p>',
 			esc_html( $done_label )
+		);
+
+		// No product has a cost: said once, with the place costs are entered.
+		// Hidden until the run completes and reports it (or shown from the
+		// start on a finished run, see no_cost).
+		printf(
+			'<p class="mbawoo-run-nocost"%s style="margin:0.75em 0 0;padding:0.5em 0.75em;background:#fcf9e8;border-left:4px solid #dba617;">%s <a href="%s">%s</a></p>',
+			esc_attr( ! empty( $args['no_cost'] ) ? '' : ' hidden' ),
+			esc_html__( 'No product in your results has a cost yet, so pairs are ranked by how often they sell together, not by profit. Switch on Cost of Goods Sold in WooCommerce, enter a cost on each product, and run the analysis again.', 'marketbasketanalysis' ),
+			esc_url( \MarketBasketAnalysis\WooCommerce\Admin\OpportunityNotice::cost_settings_url() ),
+			esc_html__( 'Open the Cost of Goods Sold setting', 'marketbasketanalysis' )
 		);
 
 		// Strongest-pairs reveal: hidden until the run completes, then filled in
@@ -206,12 +219,13 @@ final class StepRenderHelpers {
 		echo '<p class="mbawoo-run-pairs-empty" hidden style="color:#646970;font-size:13px;margin:0;">' . esc_html__( 'No pairs surfaced this run. You likely need more multi-item order volume, or you can lower the thresholds in Settings and run again.', 'marketbasketanalysis' ) . '</p>';
 		echo '</div>';
 
-		// No-JS / out-of-band fallback: the Jobs page runs the same job.
+		// No-JS / out-of-band fallback: the run details screen runs the same
+		// job. Kept inside a disclosure with the other internal detail.
 		printf(
-			'<p style="margin:0.75em 0 0;color:#646970;font-size:13px;">%s <a href="%s">%s</a></p>',
-			esc_html__( 'Prefer the full Jobs page?', 'marketbasketanalysis' ),
+			'<details style="margin:0.75em 0 0;"><summary style="cursor:pointer;color:#646970;font-size:13px;">%s</summary><p style="margin:0.4em 0 0;color:#646970;font-size:13px;"><a href="%s">%s</a></p></details>',
+			esc_html__( 'Show technical details', 'marketbasketanalysis' ),
 			esc_url( $jobs_url ),
-			esc_html__( 'Run and watch progress there', 'marketbasketanalysis' )
+			esc_html__( 'Open the run details screen', 'marketbasketanalysis' )
 		);
 
 		echo '</div>';
@@ -227,11 +241,11 @@ final class StepRenderHelpers {
 	private function mining_status_markup( bool $visible, bool $complete ): string {
 		$head_color = $complete ? '#0a6c2c' : '#0a4b78';
 		$phase_text = $complete
-			? esc_html__( 'Analysis complete', 'marketbasketanalysis' )
-			: esc_html__( 'Starting your analysis', 'marketbasketanalysis' );
+			? esc_html__( 'Done', 'marketbasketanalysis' )
+			: esc_html__( 'Reading your orders', 'marketbasketanalysis' );
 		$sub_text   = $complete
-			? esc_html__( 'Your analysis is done. Your results are ready in the next step.', 'marketbasketanalysis' )
-			: esc_html__( 'This updates on its own while the job runs. You can leave it open.', 'marketbasketanalysis' );
+			? esc_html__( 'Your analysis is done. Your opportunities are ready.', 'marketbasketanalysis' )
+			: esc_html__( 'Reading your orders, finding pairs, then ranking them by profit. This updates on its own; you can leave it open or come back later.', 'marketbasketanalysis' );
 		$bar_width  = $complete ? '100%' : '0';
 		$bar_color  = $complete ? '#0a6c2c' : '#2271b1';
 		$spinner    = $complete ? '' : '<span class="spinner is-active" style="float:none;margin:0 0 0 6px;"></span>';
@@ -359,8 +373,6 @@ final class StepRenderHelpers {
 		$features = array(
 			array( __( 'AI-written bundle names and descriptions', 'marketbasketanalysis' ), Help::CAMPAIGN_AI_MODEL ),
 			array( __( 'Cold-start pairings from your catalog', 'marketbasketanalysis' ), Help::CAMPAIGN_MINING_ENGINE ),
-			array( __( 'A weekly action plan', 'marketbasketanalysis' ), Help::CAMPAIGN_WEEKLY_PLAN ),
-			array( __( 'An AI assistant you can ask about your store', 'marketbasketanalysis' ), Help::CAMPAIGN_AI_MODEL ),
 		);
 
 		echo '<p style="margin:0.75em 0 0.35em;font-size:0.9em;font-weight:600;color:#1d2327;">' . esc_html__( 'We also use AI to enrich your results:', 'marketbasketanalysis' ) . '</p>';
@@ -449,29 +461,14 @@ final class StepRenderHelpers {
 				'lift'     => __( 'A Frequently Bought Together block adds more items per order.', 'marketbasketanalysis' ),
 			),
 			array(
-				'feature'  => __( 'Smart substitutes', 'marketbasketanalysis' ),
-				'headline' => __( 'Show shoppers an alternative when a product is out of stock', 'marketbasketanalysis' ),
-				'lift'     => __( 'Offering a close match recovers sales you would otherwise lose.', 'marketbasketanalysis' ),
-			),
-			array(
-				'feature'  => __( 'Weekly action plan', 'marketbasketanalysis' ),
-				'headline' => __( 'See the few highest-impact moves, explained in plain language', 'marketbasketanalysis' ),
-				'lift'     => __( 'Knowing what to do next lets you act faster on what the data finds.', 'marketbasketanalysis' ),
-			),
-			array(
 				'feature'  => __( 'AI catalog pairing', 'marketbasketanalysis' ),
 				'headline' => __( 'Pair cold-start and brand-new products with your own AI key', 'marketbasketanalysis' ),
 				'lift'     => __( 'Suggested pairings give new products coverage from day one.', 'marketbasketanalysis' ),
 			),
 			array(
-				'feature'  => __( 'Catalog enrichment', 'marketbasketanalysis' ),
-				'headline' => __( 'Fill in thin listings with AI-written descriptions', 'marketbasketanalysis' ),
-				'lift'     => __( 'Richer product copy improves how shoppers find your catalog.', 'marketbasketanalysis' ),
-			),
-			array(
-				'feature'  => __( 'Post-purchase recommendations', 'marketbasketanalysis' ),
-				'headline' => __( 'Recommend a follow-up the moment an order is placed', 'marketbasketanalysis' ),
-				'lift'     => __( 'A relevant add-on on the thank-you page brings shoppers back.', 'marketbasketanalysis' ),
+				'feature'  => __( 'Results', 'marketbasketanalysis' ),
+				'headline' => __( 'See the profit your bundles and recommendations earn', 'marketbasketanalysis' ),
+				'lift'     => __( 'Every figure traces back to real orders in your store.', 'marketbasketanalysis' ),
 			),
 		);
 	}
@@ -479,8 +476,9 @@ final class StepRenderHelpers {
 	/**
 	 * The review step's results-metrics block: the WooCommerce analog of the
 	 * BigCommerce ResultsMetricsBlock. A row of high-level output metrics
-	 * (product pairings found, bundle opportunities, and the TOTAL estimated
-	 * monthly lift across ALL active opportunities) plus a brief value statement.
+	 * (product pairings found and bundle opportunities) plus a brief value
+	 * statement. It carries no summed profit tile; see
+	 * OnboardingHub::resolve_results_metrics().
 	 * Renders nothing until the analysis produced content, so the numbers are
 	 * always real.
 	 */
@@ -500,12 +498,6 @@ final class StepRenderHelpers {
 			'label' => __( 'Bundle opportunities', 'marketbasketanalysis' ),
 			'value' => number_format_i18n( $r->bundle_opportunities ),
 		);
-		if ( $r->total_monthly_lift > 0.0 ) {
-			$tiles[] = array(
-				'label' => __( 'Estimated monthly lift', 'marketbasketanalysis' ),
-				'value' => $this->format_money( $r->total_monthly_lift, $this->store_currency() ),
-			);
-		}
 
 		echo '<section style="border:1px solid #dcdcde;border-radius:8px;background:#f6f7f7;padding:1.1em 1.25em;margin:0 0 1.25em;">';
 		echo '<div style="display:flex;flex-wrap:wrap;gap:1.75em;margin-bottom:0.7em;">';
@@ -573,12 +565,12 @@ final class StepRenderHelpers {
 			// so a revenue figure is never shown styled as profit.
 			if ( $opp['est_monthly_lift'] !== null ) {
 				$kind_label = ( $opp['est_monthly_lift_kind'] ?? 'revenue' ) === 'profit'
-					? __( 'est. profit lift', 'marketbasketanalysis' )
-					: __( 'est. revenue lift', 'marketbasketanalysis' );
+					? __( 'estimated profit', 'marketbasketanalysis' )
+					: __( 'estimated revenue', 'marketbasketanalysis' );
 				printf(
 					'<div style="color:#0a6c2c;font-weight:700;font-size:0.95em;margin-top:0.15em;">~%s %s <span style="color:#646970;font-weight:500;font-size:0.85em;">%s</span></div>',
 					esc_html( $this->format_money( (float) $opp['est_monthly_lift'], $this->store_currency() ) ),
-					esc_html__( '/ month', 'marketbasketanalysis' ),
+					esc_html__( 'per month', 'marketbasketanalysis' ),
 					esc_html( $kind_label )
 				);
 			}
@@ -716,6 +708,9 @@ final class StepRenderHelpers {
 	 * generic line otherwise.
 	 */
 	public function catalog_enrichment_teaser( int $count ): void {
+		if ( ! FeatureFlags::catalog_tools_enabled() ) {
+			return;
+		}
 		$line = $count > 0
 			? sprintf(
 				/* translators: %s: number of thin product descriptions AI can fill */
@@ -748,76 +743,6 @@ final class StepRenderHelpers {
 			esc_url( $url ),
 			esc_html__( 'View your live bundle on your storefront', 'marketbasketanalysis' )
 		);
-	}
-
-	/**
-	 * The optional "Explore more features" discovery list shown at the end of
-	 * the wizard (inside the "done" step). Each item is a value line + a deep
-	 * link to the feature; none gate completion.
-	 */
-	public function explore_more_features(): void {
-		$settings_url = admin_url( 'admin.php?page=' . SettingsPage::SLUG );
-
-		$features = array(
-			array(
-				'title' => __( 'Email recommendations', 'marketbasketanalysis' ),
-				'value' => __( 'Add a recommended-products block to your weekly digest email, drawn from the same mining results that power your widgets.', 'marketbasketanalysis' ),
-				'url'   => $settings_url . '&tab=notifications#weekly-plan-email',
-				'cta'   => __( 'Set up email recommendations', 'marketbasketanalysis' ),
-			),
-			array(
-				'title' => __( 'Storefront widget', 'marketbasketanalysis' ),
-				'value' => __( 'Add the Frequently Bought Together block to your product pages so shoppers see recommendations drawn from your own data.', 'marketbasketanalysis' ),
-				'url'   => 'https://www.marketbasketanalysis.com/docs/woocommerce#frequently-bought-together-block',
-				'cta'   => __( 'Open the widget setup guide', 'marketbasketanalysis' ),
-			),
-			array(
-				'title' => __( 'Weekly action plan', 'marketbasketanalysis' ),
-				'value' => __( 'Get a ranked to-do list each week of the moves most likely to lift revenue.', 'marketbasketanalysis' ),
-				'url'   => admin_url( 'admin.php?page=' . WeeklyPlanPage::SLUG ),
-				'cta'   => __( 'See your weekly plan', 'marketbasketanalysis' ),
-			),
-			array(
-				'title' => __( 'Recommendations API for AI agents', 'marketbasketanalysis' ),
-				'value' => __( 'Let AI agents and your own integrations query your product associations over a public endpoint.', 'marketbasketanalysis' ),
-				'url'   => admin_url( 'admin.php?page=' . ApiKeyAdminPage::SLUG ),
-				'cta'   => __( 'Create an API key', 'marketbasketanalysis' ),
-			),
-			array(
-				'title' => __( 'A/B experiments', 'marketbasketanalysis' ),
-				'value' => __( 'Test a storefront surface on versus off and let the data decide what stays live.', 'marketbasketanalysis' ),
-				'url'   => admin_url( 'admin.php?page=' . ExperimentsPage::SLUG ),
-				'cta'   => __( 'Start an experiment', 'marketbasketanalysis' ),
-			),
-		);
-
-		echo '<div style="background:#f5f7ff;border:1px solid #d8e0ff;border-radius:4px;padding:1em 1.1em;margin:1.25em 0;">';
-		echo '<h3 style="margin:0 0 0.35em;font-size:15px;font-weight:600;color:#1d2327;">' . esc_html__( 'Explore more features', 'marketbasketanalysis' ) . '</h3>';
-		echo '<p style="margin:0 0 0.85em;color:#646970;font-size:13px;">' . esc_html__( 'Optional. These are ready whenever you want them. You can finish setup and come back to any of these later.', 'marketbasketanalysis' ) . '</p>';
-		echo '<ul style="list-style:none;margin:0;padding:0;">';
-		foreach ( $features as $feature ) {
-			echo '<li style="padding:0.7em 0;border-top:1px solid #d8e0ff;line-height:1.55;">';
-			printf( '<div style="font-weight:600;color:#1d2327;">%s</div>', esc_html( $feature['title'] ) );
-			printf( '<p style="margin:0.2em 0 0.4em;color:#3c434a;">%s</p>', esc_html( $feature['value'] ) );
-
-			$is_external = strpos( $feature['url'], 'http' ) === 0;
-			if ( $is_external ) {
-				printf(
-					'<a href="%s" target="_blank" rel="noopener" style="color:#2271b1;font-weight:600;text-decoration:none;">%s</a>',
-					esc_url( $feature['url'] ),
-					esc_html( $feature['cta'] )
-				);
-			} else {
-				printf(
-					'<a href="%s" style="color:#2271b1;font-weight:600;text-decoration:none;">%s</a>',
-					esc_url( $feature['url'] ),
-					esc_html( $feature['cta'] )
-				);
-			}
-			echo '</li>';
-		}
-		echo '</ul>';
-		echo '</div>';
 	}
 
 	/** The store currency code, for the projected-lift figures. Defaults USD. */

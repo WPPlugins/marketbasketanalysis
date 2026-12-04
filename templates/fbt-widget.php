@@ -46,6 +46,11 @@ if ( isset( $GLOBALS['wpdb'] ) ) {
 		}
 	}
 }
+
+// Products the combined "Add all to cart" button adds: every shown item
+// that goes into the cart with one click (FbtShortcode::is_one_click).
+$mbawoo_add_all_ids   = [];
+$mbawoo_add_all_total = 0.0;
 ?>
 <aside class="mbawoo-fbt" data-mbawoo-product-id="<?php echo esc_attr( (string) $mbawoo_product_id ); ?>">
 	<h3 class="mbawoo-fbt__heading"><?php echo esc_html( $mbawoo_heading ); ?></h3>
@@ -56,6 +61,10 @@ if ( isset( $GLOBALS['wpdb'] ) ) {
 				continue;
 			}
 			$mbawoo_image_id = (int) $mbawoo_item->get_image_id();
+			if ( \MarketBasketAnalysis\WooCommerce\Frontend\FbtShortcode::is_one_click( $mbawoo_item ) ) {
+				$mbawoo_add_all_ids[]  = (int) $mbawoo_item->get_id();
+				$mbawoo_add_all_total += (float) wc_get_price_to_display( $mbawoo_item );
+			}
 			$mbawoo_rationale = $mbawoo_rationales[ (int) $mbawoo_item->get_id() ]
 				?? \MarketBasketAnalysis\WooCommerce\Service\Rationale\PromptBuilder::FALLBACK_RATIONALE;
 			?>
@@ -86,5 +95,35 @@ if ( isset( $GLOBALS['wpdb'] ) ) {
 			</li>
 		<?php endforeach; ?>
 	</ul>
+	<?php if ( count( $mbawoo_add_all_ids ) > 1 ) : ?>
+		<form class="mbawoo-fbt__add-all" method="post">
+			<?php foreach ( $mbawoo_add_all_ids as $mbawoo_add_all_id ) : ?>
+				<input type="hidden" name="<?php echo esc_attr( \MarketBasketAnalysis\WooCommerce\Frontend\FbtShortcode::ADD_ALL_FIELD ); ?>[]" value="<?php echo esc_attr( (string) $mbawoo_add_all_id ); ?>" />
+			<?php endforeach; ?>
+			<span class="mbawoo-fbt__add-all-total">
+				<?php
+				echo wp_kses_post(
+					sprintf(
+						/* translators: 1: number of products, 2: their combined price */
+						_n( 'Total for %1$s item: %2$s', 'Total for %1$s items: %2$s', count( $mbawoo_add_all_ids ), 'marketbasketanalysis' ),
+						number_format_i18n( count( $mbawoo_add_all_ids ) ),
+						wc_price( $mbawoo_add_all_total )
+					)
+				);
+				?>
+			</span>
+			<button type="submit" class="mbawoo-fbt__add-all-button button alt">
+				<?php
+				echo esc_html(
+					sprintf(
+						/* translators: %s: number of products */
+						_n( 'Add %s item to cart', 'Add all %s to cart', count( $mbawoo_add_all_ids ), 'marketbasketanalysis' ),
+						number_format_i18n( count( $mbawoo_add_all_ids ) )
+					)
+				);
+				?>
+			</button>
+		</form>
+	<?php endif; ?>
 </aside>
 <?php
